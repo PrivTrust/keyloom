@@ -1,0 +1,57 @@
+[package]
+name = "pqc-service"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.93"
+license = "Elastic-2.0"
+publish = false
+default-run = "pqc-service"
+
+[dependencies]
+axum = "0.8"
+base64 = "0.22"
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
+chacha20poly1305 = { version = "0.10", optional = true }
+fips203 = { version = "0.5", default-features = false, features = ["ml-kem-1024"] }
+fips204 = { version = "0.4", default-features = false, features = ["ml-dsa-87"] }
+fs2 = "0.4"
+hyper = { version = "1", optional = true, features = ["client", "http1"] }
+hyper-util = { version = "0.1", optional = true, features = ["tokio"] }
+http-body-util = "0.1"
+getrandom = "0.2"
+libc = "0.2"
+rand_core = { version = "0.6", features = ["std"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
+subtle = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
+tower = { version = "0.5", features = ["util"] }
+zeroize = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+hkdf = "0.12"
+http-body = "1"
+http-body-util = "0.1"
+tempfile = "3"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "unwind"
+
+[features]
+legacy-migration = ["dep:chacha20poly1305"]
+operator-cli = ["dep:hyper", "dep:hyper-util"]
+
+[[bin]]
+name = "pqc-migrate-legacy"
+path = "src/bin/pqc-migrate-legacy.rs"
+required-features = ["legacy-migration"]
+
+[[bin]]
+name = "pqc-control"
+path = "src/bin/pqc-control.rs"
+required-features = ["operator-cli"]

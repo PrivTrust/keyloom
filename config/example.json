@@ -1,0 +1,214 @@
+{
+  "socket": "/run/pqc/api.sock",
+  "database": "/data/keys.sqlite",
+  "max_inflight": 32,
+  "registry": {
+    "profiles": [
+      {
+        "id": "document-signing",
+        "revision": 2,
+        "algorithm": "ml-dsa-87",
+        "operations": [
+          "sign",
+          "verify"
+        ],
+        "context": "example.documents.v1",
+        "max_message_bytes": 16384,
+        "shared_secret_policy": "none"
+      },
+      {
+        "id": "session-kem",
+        "revision": 2,
+        "algorithm": "ml-kem-1024",
+        "operations": [
+          "encapsulate",
+          "decapsulate"
+        ],
+        "context": "example.sessions.v1",
+        "max_message_bytes": 16384,
+        "shared_secret_policy": "return-to-authorized-caller"
+      },
+      {
+        "id": "document-signing",
+        "revision": 1,
+        "algorithm": "ml-dsa-65",
+        "operations": [
+          "sign",
+          "verify"
+        ],
+        "context": "example.documents.v1",
+        "max_message_bytes": 16384,
+        "shared_secret_policy": "none"
+      },
+      {
+        "id": "session-kem",
+        "revision": 1,
+        "algorithm": "ml-kem-768",
+        "operations": [
+          "encapsulate",
+          "decapsulate"
+        ],
+        "context": "example.sessions.v1",
+        "max_message_bytes": 16384,
+        "shared_secret_policy": "return-to-authorized-caller"
+      },
+      {
+        "id": "document-signing-private",
+        "revision": 1,
+        "algorithm": "ml-dsa-87",
+        "operations": [
+          "sign-digest",
+          "verify-digest"
+        ],
+        "context": "example.documents.digest.v1",
+        "max_message_bytes": 16384,
+        "shared_secret_policy": "none",
+        "data_policy": "digest-only",
+        "key_custody": "service",
+        "digest_algorithm": "sha-384"
+      },
+      {
+        "id": "local-encryption",
+        "revision": 1,
+        "algorithm": "ml-kem-1024",
+        "operations": [
+          "encapsulate",
+          "decapsulate"
+        ],
+        "context": "example.local-encryption.v1",
+        "max_message_bytes": 16384,
+        "shared_secret_policy": "return-to-authorized-caller",
+        "data_policy": "local-encryption",
+        "key_custody": "service"
+      },
+      {
+        "id": "customer-held-kem",
+        "revision": 1,
+        "algorithm": "ml-kem-1024",
+        "operations": [
+          "encapsulate"
+        ],
+        "context": "example.customer-held.v1",
+        "max_message_bytes": 16384,
+        "shared_secret_policy": "return-to-authorized-caller",
+        "data_policy": "local-encryption",
+        "key_custody": "customer"
+      },
+      {
+        "id": "document-signing-private-sha512",
+        "revision": 1,
+        "algorithm": "ml-dsa-87",
+        "operations": [
+          "sign-digest",
+          "verify-digest"
+        ],
+        "context": "example.documents.digest.v1",
+        "max_message_bytes": 16384,
+        "shared_secret_policy": "none",
+        "data_policy": "digest-only",
+        "key_custody": "service",
+        "digest_algorithm": "sha-512"
+      },
+      {
+        "id": "encryption-standard",
+        "revision": 1,
+        "algorithm": "ml-kem-1024",
+        "operations": [
+          "encapsulate",
+          "decapsulate"
+        ],
+        "context": "example.local-encryption.v1",
+        "max_message_bytes": 16384,
+        "shared_secret_policy": "return-to-authorized-caller",
+        "data_policy": "local-encryption",
+        "key_custody": "service",
+        "encryption_suite": {
+          "kdf": "hkdf-sha384",
+          "cipher": "aes-256-gcm"
+        }
+      },
+      {
+        "id": "encryption-sha512",
+        "revision": 1,
+        "algorithm": "ml-kem-1024",
+        "operations": [
+          "encapsulate",
+          "decapsulate"
+        ],
+        "context": "example.local-encryption.v1",
+        "max_message_bytes": 16384,
+        "shared_secret_policy": "return-to-authorized-caller",
+        "data_policy": "local-encryption",
+        "key_custody": "service",
+        "encryption_suite": {
+          "kdf": "hkdf-sha512",
+          "cipher": "aes-256-gcm"
+        }
+      },
+      {
+        "id": "customer-encryption-sha512",
+        "revision": 1,
+        "algorithm": "ml-kem-1024",
+        "operations": [
+          "encapsulate"
+        ],
+        "context": "example.local-encryption.v1",
+        "max_message_bytes": 16384,
+        "shared_secret_policy": "return-to-authorized-caller",
+        "data_policy": "local-encryption",
+        "key_custody": "customer",
+        "encryption_suite": {
+          "kdf": "hkdf-sha512",
+          "cipher": "aes-256-gcm"
+        }
+      }
+    ],
+    "active": {
+      "document-signing": 2,
+      "session-kem": 2,
+      "document-signing-private": 1,
+      "local-encryption": 1,
+      "customer-held-kem": 1,
+      "document-signing-private-sha512": 1,
+      "encryption-standard": 1,
+      "encryption-sha512": 1,
+      "customer-encryption-sha512": 1
+    }
+  },
+  "clients": [
+    {
+      "id": "example-app",
+      "tenant": "example-tenant",
+      "token_file": "/secrets/client-token",
+      "operations": [
+        "profiles",
+        "create",
+        "public-key",
+        "sign",
+        "verify",
+        "encapsulate",
+        "decapsulate",
+        "rotate",
+        "disable",
+        "delete",
+        "sign-digest",
+        "verify-digest",
+        "register-public"
+      ],
+      "profiles": [
+        "document-signing",
+        "session-kem",
+        "document-signing-private",
+        "local-encryption",
+        "customer-held-kem",
+        "document-signing-private-sha512",
+        "encryption-standard",
+        "encryption-sha512",
+        "customer-encryption-sha512"
+      ],
+      "requests_per_minute": 120
+    }
+  ],
+  "operator_socket": "/run/pqc-admin/operator.sock",
+  "operator_token_file": "/secrets/operator-token"
+}

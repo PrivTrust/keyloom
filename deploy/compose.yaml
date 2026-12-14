@@ -1,0 +1,35 @@
+services:
+  crypto:
+    image: pqc-service:local
+    build:
+      context: ..
+    user: "65532:65532"
+    read_only: true
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      # Docker's default seccomp is enforced; never use seccomp=unconfined.
+      # The service also installs its own inherited exec/process-denial filter.
+      # Add a host-provisioned AppArmor/SELinux policy for production.
+    pids_limit: 32
+    mem_limit: 256m
+    cpus: 2
+    ulimits:
+      core: {soft: 0, hard: 0}
+      memlock: {soft: -1, hard: -1}
+      nofile: {soft: 1024, hard: 1024}
+    volumes:
+      - ../local/config.json:/config/service.json:ro
+      - ../local/secrets/client-token:/secrets/client-token:ro
+      - ../local/secrets/operator-token:/secrets/operator-token:ro
+      - ../local/data:/data:rw
+      - ../local/run:/run/pqc:rw
+      - ../local/operator-run:/run/pqc-admin:rw
+    # No TCP listeners, EXPOSE, published ports, health, debug, or admin ports.
+    # A TLS gateway may access only /run/pqc; never mount /run/pqc-admin into it.
+    # The wrapping-key file is intentionally NOT mounted. Start sealed and unseal via operator socket.
+    stop_grace_period: 60s
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}

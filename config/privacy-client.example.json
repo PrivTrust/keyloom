@@ -1,0 +1,28 @@
+{
+  "id": "privacy-app",
+  "tenant": "privacy-tenant",
+  "token_file": "/secrets/privacy-client-token",
+  "operations": [
+    "profiles",
+    "create",
+    "public-key",
+    "sign-digest",
+    "verify-digest",
+    "register-public",
+    "encapsulate",
+    "decapsulate",
+    "rotate",
+    "disable",
+    "delete"
+  ],
+  "profiles": [
+    "document-signing-private",
+    "local-encryption",
+    "customer-held-kem",
+    "document-signing-private-sha512",
+    "encryption-standard",
+    "encryption-sha512",
+    "customer-encryption-sha512"
+  ],
+  "requests_per_minute": 120
+}

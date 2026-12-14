@@ -1,0 +1,2719 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Rust PQC API",
+    "version": "1.0.0",
+    "description": "API v1 with immutable data-boundary profiles. CNSA algorithm alignment is implemented; module/product qualification is not established. Digest envelopes are application statements, not HashML-DSA or direct document signatures. See customer-data-boundaries.md. Transport SDK generation does not implement local cryptography automatically. The service starts sealed on every restart. All customer data endpoints return 503 sealed until an operator unlocks through a separate private Unix control socket; operator APIs are intentionally excluded from this customer contract."
+  },
+  "servers": [
+    {
+      "url": "https://crypto.example.invalid",
+      "description": "Documentation placeholder for a separately configured trusted TLS gateway; service itself uses a Unix socket."
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/v1/profiles": {
+      "get": {
+        "operationId": "listProfiles",
+        "summary": "Caller-allowed profiles and active defaults; module qualification is not established",
+        "x-required-operation": "profiles",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Profiles"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cryptographic input or unsupported profile/custody",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Operation/profile/data-boundary policy denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Route or tenant-scoped key not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "Request timeout; accepted blocking work may still finish",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Disabled key or invalid lifecycle state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported media type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid JSON schema or extra fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate/capacity limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service sealed/sealing/unsealing/faulted/shutdown, or crypto/audit/storage unavailable. No customer operation can unseal the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/keys": {
+      "post": {
+        "operationId": "createKey",
+        "summary": "Generate a service-held key in a permitted profile",
+        "x-required-operation": "create",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Key"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cryptographic input or unsupported profile/custody",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Operation/profile/data-boundary policy denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Route or tenant-scoped key not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "Request timeout; accepted blocking work may still finish",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Disabled key or invalid lifecycle state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported media type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid JSON schema or extra fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate/capacity limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service sealed/sealing/unsealing/faulted/shutdown, or crypto/audit/storage unavailable. No customer operation can unseal the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateKey"
+              },
+              "examples": {
+                "privateSha384": {
+                  "summary": "SHA-384 client hashing + ML-DSA-87 statement signing",
+                  "value": {
+                    "profile_id": "document-signing-private"
+                  }
+                },
+                "privateSha512": {
+                  "summary": "SHA-512 client hashing + ML-DSA-87 statement signing",
+                  "value": {
+                    "profile_id": "document-signing-private-sha512"
+                  }
+                },
+                "customNamedConfiguration": {
+                  "summary": "Any operator-defined permitted name; algorithms are read from configuration",
+                  "value": {
+                    "profile_id": "finance-document-policy"
+                  }
+                },
+                "encryptionSha384": {
+                  "summary": "ML-KEM-1024 + client HKDF-SHA-384 + AES-256-GCM",
+                  "value": {
+                    "profile_id": "encryption-standard"
+                  }
+                },
+                "encryptionSha512": {
+                  "summary": "ML-KEM-1024 + client HKDF-SHA-512 + AES-256-GCM",
+                  "value": {
+                    "profile_id": "encryption-sha512"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-max-body-bytes": 100000
+      }
+    },
+    "/v1/keys/register-public": {
+      "post": {
+        "operationId": "registerPublicKey",
+        "summary": "Register a customer-held ML-KEM public key only; replaces additionally requires rotate scope",
+        "x-required-operation": "register-public",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Key"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cryptographic input or unsupported profile/custody",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Operation/profile/data-boundary policy denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Route or tenant-scoped key not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "Request timeout; accepted blocking work may still finish",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Disabled key or invalid lifecycle state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported media type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid JSON schema or extra fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate/capacity limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service sealed/sealing/unsealing/faulted/shutdown, or crypto/audit/storage unavailable. No customer operation can unseal the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterPublic"
+              }
+            }
+          }
+        },
+        "x-max-body-bytes": 8192
+      }
+    },
+    "/v1/keys/{id}": {
+      "get": {
+        "operationId": "getKey",
+        "summary": "Public key, pinned policy, custody, and SDK handling metadata",
+        "x-required-operation": "public-key",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Key"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cryptographic input or unsupported profile/custody",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Operation/profile/data-boundary policy denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Route or tenant-scoped key not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "Request timeout; accepted blocking work may still finish",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Disabled key or invalid lifecycle state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported media type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid JSON schema or extra fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate/capacity limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service sealed/sealing/unsealing/faulted/shutdown, or crypto/audit/storage unavailable. No customer operation can unseal the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "deleteKey",
+        "summary": "Delete an already disabled key record",
+        "x-required-operation": "delete",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Deleted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cryptographic input or unsupported profile/custody",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Operation/profile/data-boundary policy denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Route or tenant-scoped key not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "Request timeout; accepted blocking work may still finish",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Disabled key or invalid lifecycle state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported media type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid JSON schema or extra fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate/capacity limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service sealed/sealing/unsealing/faulted/shutdown, or crypto/audit/storage unavailable. No customer operation can unseal the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/keys/{id}/rotate": {
+      "post": {
+        "operationId": "rotateKey",
+        "summary": "Create a new service-held replacement; old record remains unchanged",
+        "x-required-operation": "rotate",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Key"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cryptographic input or unsupported profile/custody",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Operation/profile/data-boundary policy denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Route or tenant-scoped key not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "Request timeout; accepted blocking work may still finish",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Disabled key or invalid lifecycle state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported media type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid JSON schema or extra fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate/capacity limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service sealed/sealing/unsealing/faulted/shutdown, or crypto/audit/storage unavailable. No customer operation can unseal the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateKey"
+              }
+            }
+          }
+        },
+        "x-max-body-bytes": 100000
+      }
+    },
+    "/v1/keys/{id}/disable": {
+      "post": {
+        "operationId": "disableKey",
+        "summary": "Disable active cryptographic operations; verification remains allowed",
+        "x-required-operation": "disable",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Disabled"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cryptographic input or unsupported profile/custody",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Operation/profile/data-boundary policy denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Route or tenant-scoped key not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "Request timeout; accepted blocking work may still finish",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Disabled key or invalid lifecycle state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported media type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid JSON schema or extra fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate/capacity limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service sealed/sealing/unsealing/faulted/shutdown, or crypto/audit/storage unavailable. No customer operation can unseal the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/keys/{id}/sign": {
+      "post": {
+        "operationId": "signMessage",
+        "summary": "Sign a purpose-json-v1 message only for a server-message profile",
+        "x-required-operation": "sign",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Signature"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cryptographic input or unsupported profile/custody",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Operation/profile/data-boundary policy denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Route or tenant-scoped key not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "Request timeout; accepted blocking work may still finish",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Disabled key or invalid lifecycle state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported media type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid JSON schema or extra fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate/capacity limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service sealed/sealing/unsealing/faulted/shutdown, or crypto/audit/storage unavailable. No customer operation can unseal the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Message"
+              }
+            }
+          }
+        },
+        "x-max-body-bytes": 100000
+      }
+    },
+    "/v1/keys/{id}/verify": {
+      "post": {
+        "operationId": "verifyMessage",
+        "summary": "Verify a purpose-json-v1 message for a server-message profile",
+        "x-required-operation": "verify",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Verification"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cryptographic input or unsupported profile/custody",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Operation/profile/data-boundary policy denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Route or tenant-scoped key not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "Request timeout; accepted blocking work may still finish",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Disabled key or invalid lifecycle state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported media type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid JSON schema or extra fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate/capacity limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service sealed/sealing/unsealing/faulted/shutdown, or crypto/audit/storage unavailable. No customer operation can unseal the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyMessage"
+              }
+            }
+          }
+        },
+        "x-max-body-bytes": 100000
+      }
+    },
+    "/v1/keys/{id}/sign-digest": {
+      "post": {
+        "operationId": "signDigest",
+        "summary": "Sign a purpose-bound client digest statement using pure ML-DSA-87",
+        "x-required-operation": "sign-digest",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DigestSignature"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cryptographic input or unsupported profile/custody",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Operation/profile/data-boundary policy denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Route or tenant-scoped key not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "Request timeout; accepted blocking work may still finish",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Disabled key or invalid lifecycle state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported media type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid JSON schema or extra fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate/capacity limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service sealed/sealing/unsealing/faulted/shutdown, or crypto/audit/storage unavailable. No customer operation can unseal the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Digest"
+              }
+            }
+          }
+        },
+        "x-max-body-bytes": 512
+      }
+    },
+    "/v1/keys/{id}/verify-digest": {
+      "post": {
+        "operationId": "verifyDigest",
+        "summary": "Verify a client digest statement without the original document",
+        "x-required-operation": "verify-digest",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DigestVerification"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cryptographic input or unsupported profile/custody",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Operation/profile/data-boundary policy denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Route or tenant-scoped key not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "Request timeout; accepted blocking work may still finish",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Disabled key or invalid lifecycle state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported media type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid JSON schema or extra fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate/capacity limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service sealed/sealing/unsealing/faulted/shutdown, or crypto/audit/storage unavailable. No customer operation can unseal the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyDigest"
+              }
+            }
+          }
+        },
+        "x-max-body-bytes": 8192
+      }
+    },
+    "/v1/keys/{id}/encapsulate": {
+      "post": {
+        "operationId": "encapsulate",
+        "summary": "Encapsulate; service knows the returned shared secret in this workflow",
+        "x-required-operation": "encapsulate",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Encapsulation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cryptographic input or unsupported profile/custody",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Operation/profile/data-boundary policy denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Route or tenant-scoped key not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "Request timeout; accepted blocking work may still finish",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Disabled key or invalid lifecycle state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported media type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid JSON schema or extra fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate/capacity limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service sealed/sealing/unsealing/faulted/shutdown, or crypto/audit/storage unavailable. No customer operation can unseal the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Empty"
+              }
+            }
+          }
+        },
+        "x-max-body-bytes": 64
+      }
+    },
+    "/v1/keys/{id}/decapsulate": {
+      "post": {
+        "operationId": "decapsulate",
+        "summary": "Decapsulate with service-held keys only; no file/AES/plaintext input",
+        "x-required-operation": "decapsulate",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Decapsulation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cryptographic input or unsupported profile/custody",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Operation/profile/data-boundary policy denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Route or tenant-scoped key not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "Request timeout; accepted blocking work may still finish",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Disabled key or invalid lifecycle state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported media type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid JSON schema or extra fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate/capacity limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service sealed/sealing/unsealing/faulted/shutdown, or crypto/audit/storage unavailable. No customer operation can unseal the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Ciphertext"
+              }
+            }
+          }
+        },
+        "x-max-body-bytes": 100000
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "properties": {
+          "api_version": {
+            "const": "v1"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "api_version",
+          "error"
+        ],
+        "additionalProperties": false
+      },
+      "CreateKey": {
+        "type": "object",
+        "properties": {
+          "profile_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "profile_revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          }
+        },
+        "required": [
+          "profile_id"
+        ],
+        "additionalProperties": false
+      },
+      "RegisterPublic": {
+        "type": "object",
+        "properties": {
+          "profile_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "profile_revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "public_key": {
+            "type": "string",
+            "contentEncoding": "base64",
+            "maxLength": 2092,
+            "description": "Final-standard ML-KEM-1024 public key; no private key accepted."
+          },
+          "replaces": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          }
+        },
+        "required": [
+          "profile_id",
+          "public_key"
+        ],
+        "additionalProperties": false
+      },
+      "Message": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "contentEncoding": "base64",
+            "description": "Encoded purpose-json-v1 message. Available only for server-message keys."
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "additionalProperties": false
+      },
+      "VerifyMessage": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "contentEncoding": "base64"
+          },
+          "signature": {
+            "type": "string",
+            "contentEncoding": "base64"
+          }
+        },
+        "required": [
+          "message",
+          "signature"
+        ],
+        "additionalProperties": false
+      },
+      "Digest": {
+        "type": "object",
+        "properties": {
+          "digest": {
+            "type": "string",
+            "contentEncoding": "base64",
+            "maxLength": 88,
+            "description": "Exactly 48 decoded bytes for pinned SHA-384 or 64 for SHA-512. Algorithm is chosen by the immutable profile."
+          }
+        },
+        "required": [
+          "digest"
+        ],
+        "additionalProperties": false
+      },
+      "VerifyDigest": {
+        "type": "object",
+        "properties": {
+          "digest": {
+            "type": "string",
+            "contentEncoding": "base64",
+            "maxLength": 88
+          },
+          "signature": {
+            "type": "string",
+            "contentEncoding": "base64",
+            "maxLength": 6172
+          }
+        },
+        "required": [
+          "digest",
+          "signature"
+        ],
+        "additionalProperties": false
+      },
+      "Ciphertext": {
+        "type": "object",
+        "properties": {
+          "ciphertext": {
+            "type": "string",
+            "contentEncoding": "base64",
+            "maxLength": 2092,
+            "description": "Exactly 1568 decoded ML-KEM-1024 bytes, not encrypted file content."
+          }
+        },
+        "required": [
+          "ciphertext"
+        ],
+        "additionalProperties": false
+      },
+      "Empty": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "Profile": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "description": "Opaque unique profile name (within its revision family), not an algorithm identifier."
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "algorithm": {
+            "enum": [
+              "ml-kem-1024",
+              "ml-dsa-87",
+              "ml-kem-768",
+              "ml-dsa-65"
+            ],
+            "description": "Primary key primitive. For a digest signing suite this is ML-DSA-87; digest_algorithm independently specifies client document hashing."
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "context": {
+            "type": "string",
+            "description": "Non-empty UTF-8 context of at most 255 bytes."
+          },
+          "max_message_bytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65536
+          },
+          "shared_secret_policy": {
+            "enum": [
+              "none",
+              "return-to-authorized-caller"
+            ]
+          },
+          "data_policy": {
+            "enum": [
+              "server-message",
+              "digest-only",
+              "local-encryption"
+            ]
+          },
+          "key_custody": {
+            "enum": [
+              "service",
+              "customer"
+            ]
+          },
+          "digest_algorithm": {
+            "enum": [
+              "sha-384",
+              "sha-512"
+            ],
+            "description": "Client-side digest algorithm pinned by a digest-only signing configuration; no fallback or per-request override."
+          },
+          "encryption_suite": {
+            "$ref": "#/components/schemas/EncryptionSuite",
+            "description": "Optional pinned KDF/cipher composition. Allowed only with ML-KEM-1024 and local-encryption policy. Absent for historical KEM-only profiles; do not assume a default suite."
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "algorithm",
+          "operations",
+          "context",
+          "max_message_bytes",
+          "shared_secret_policy"
+        ],
+        "additionalProperties": false,
+        "description": "A uniquely named configuration with algorithms assigned to roles, input policy, custody, context, permissions, and immutable revision. Names are opaque and need not contain algorithm names."
+      },
+      "DataHandling": {
+        "type": "object",
+        "properties": {
+          "plaintext_accepted_for_signing": {
+            "type": "boolean"
+          },
+          "bulk_data_encryption": {
+            "const": "customer-side-only"
+          },
+          "service_holds_private_key": {
+            "type": "boolean"
+          },
+          "service_can_decapsulate": {
+            "type": "boolean"
+          },
+          "server_encapsulation_exposes_shared_secret_to_service": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "plaintext_accepted_for_signing",
+          "bulk_data_encryption",
+          "service_holds_private_key",
+          "service_can_decapsulate",
+          "server_encapsulation_exposes_shared_secret_to_service"
+        ],
+        "additionalProperties": false
+      },
+      "Key": {
+        "type": "object",
+        "properties": {
+          "api_version": {
+            "const": "v1"
+          },
+          "key_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          },
+          "key_version": {
+            "const": 1
+          },
+          "profile_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "profile_revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "algorithm": {
+            "enum": [
+              "ml-kem-1024",
+              "ml-dsa-87",
+              "ml-kem-768",
+              "ml-dsa-65"
+            ]
+          },
+          "public_key": {
+            "type": "string",
+            "contentEncoding": "base64"
+          },
+          "public_key_fingerprint_sha384": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{96}$"
+          },
+          "context": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "replaces": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "data_policy": {
+            "enum": [
+              "server-message",
+              "digest-only",
+              "local-encryption"
+            ]
+          },
+          "key_custody": {
+            "enum": [
+              "service",
+              "customer"
+            ]
+          },
+          "digest_algorithm": {
+            "enum": [
+              "sha-384",
+              "sha-512",
+              null
+            ]
+          },
+          "signature_format": {
+            "enum": [
+              "purpose-json-v1",
+              "pqc-digest-envelope-v1",
+              null
+            ]
+          },
+          "data_handling": {
+            "$ref": "#/components/schemas/DataHandling"
+          },
+          "profile_configuration": {
+            "$ref": "#/components/schemas/Profile",
+            "description": "Complete immutable named configuration pinned to this key, including the exact algorithm combination. SDKs must use this instead of guessing from the profile name or current defaults."
+          },
+          "encryption_parameters": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EncryptionParameters"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "SDK requirements derived from the pinned named composition. Null for KEM-only historical definitions; no cipher or KDF default is silently supplied."
+          }
+        },
+        "required": [
+          "api_version",
+          "key_id",
+          "key_version",
+          "profile_id",
+          "profile_revision",
+          "algorithm",
+          "public_key",
+          "context",
+          "data_policy",
+          "key_custody",
+          "data_handling",
+          "profile_configuration",
+          "encryption_parameters"
+        ],
+        "additionalProperties": true
+      },
+      "Profiles": {
+        "type": "object",
+        "properties": {
+          "api_version": {
+            "const": "v1"
+          },
+          "security_policy": {
+            "const": "cnsa-2.0-algorithms"
+          },
+          "module_validation": {
+            "const": "not-established"
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Profile"
+            }
+          },
+          "archived_profiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Profile"
+            }
+          },
+          "active": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            }
+          }
+        },
+        "required": [
+          "api_version",
+          "profiles",
+          "active"
+        ],
+        "additionalProperties": false
+      },
+      "DigestSignature": {
+        "type": "object",
+        "properties": {
+          "api_version": {
+            "const": "v1"
+          },
+          "key_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          },
+          "profile_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "profile_revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "algorithm": {
+            "const": "ml-dsa-87"
+          },
+          "signature_format": {
+            "const": "pqc-digest-envelope-v1"
+          },
+          "digest_algorithm": {
+            "enum": [
+              "sha-384",
+              "sha-512"
+            ]
+          },
+          "digest": {
+            "type": "string",
+            "contentEncoding": "base64"
+          },
+          "signing_input": {
+            "type": "string",
+            "contentEncoding": "base64"
+          },
+          "signature": {
+            "type": "string",
+            "contentEncoding": "base64"
+          },
+          "profile_configuration": {
+            "$ref": "#/components/schemas/Profile",
+            "description": "Complete immutable named configuration pinned to this key, including the exact algorithm combination. SDKs must use this instead of guessing from the profile name or current defaults."
+          }
+        },
+        "required": [
+          "api_version",
+          "key_id",
+          "profile_id",
+          "profile_revision",
+          "algorithm",
+          "signature_format",
+          "digest_algorithm",
+          "digest",
+          "signing_input",
+          "signature",
+          "profile_configuration"
+        ],
+        "additionalProperties": false
+      },
+      "DigestVerification": {
+        "type": "object",
+        "properties": {
+          "api_version": {
+            "const": "v1"
+          },
+          "key_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          },
+          "profile_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "profile_revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "signature_format": {
+            "const": "pqc-digest-envelope-v1"
+          },
+          "valid": {
+            "type": "boolean"
+          },
+          "profile_configuration": {
+            "$ref": "#/components/schemas/Profile",
+            "description": "Complete immutable named configuration pinned to this key, including the exact algorithm combination. SDKs must use this instead of guessing from the profile name or current defaults."
+          }
+        },
+        "required": [
+          "api_version",
+          "key_id",
+          "profile_id",
+          "profile_revision",
+          "signature_format",
+          "valid",
+          "profile_configuration"
+        ],
+        "additionalProperties": false
+      },
+      "Signature": {
+        "type": "object",
+        "properties": {
+          "api_version": {
+            "const": "v1"
+          },
+          "key_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          },
+          "profile_revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "signature": {
+            "type": "string",
+            "contentEncoding": "base64"
+          }
+        },
+        "required": [
+          "api_version",
+          "key_id",
+          "profile_revision",
+          "signature"
+        ],
+        "additionalProperties": false
+      },
+      "Verification": {
+        "type": "object",
+        "properties": {
+          "api_version": {
+            "const": "v1"
+          },
+          "valid": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "api_version",
+          "valid"
+        ],
+        "additionalProperties": false
+      },
+      "Encapsulation": {
+        "type": "object",
+        "properties": {
+          "api_version": {
+            "const": "v1"
+          },
+          "ciphertext": {
+            "type": "string",
+            "contentEncoding": "base64"
+          },
+          "shared_secret": {
+            "type": "string",
+            "contentEncoding": "base64"
+          },
+          "key_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          },
+          "profile_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "profile_revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "profile_configuration": {
+            "$ref": "#/components/schemas/Profile",
+            "description": "Complete immutable named configuration pinned to this key, including the exact algorithm combination. SDKs must use this instead of guessing from the profile name or current defaults."
+          },
+          "encryption_parameters": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EncryptionParameters"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "SDK requirements derived from the pinned named composition. Null for KEM-only historical definitions; no cipher or KDF default is silently supplied."
+          }
+        },
+        "required": [
+          "api_version",
+          "ciphertext",
+          "shared_secret",
+          "key_id",
+          "profile_id",
+          "profile_revision",
+          "profile_configuration",
+          "encryption_parameters"
+        ],
+        "additionalProperties": true
+      },
+      "Decapsulation": {
+        "type": "object",
+        "properties": {
+          "api_version": {
+            "const": "v1"
+          },
+          "shared_secret": {
+            "type": "string",
+            "contentEncoding": "base64"
+          },
+          "key_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          },
+          "profile_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "profile_revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "profile_configuration": {
+            "$ref": "#/components/schemas/Profile",
+            "description": "Complete immutable named configuration pinned to this key, including the exact algorithm combination. SDKs must use this instead of guessing from the profile name or current defaults."
+          },
+          "encryption_parameters": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EncryptionParameters"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "SDK requirements derived from the pinned named composition. Null for KEM-only historical definitions; no cipher or KDF default is silently supplied."
+          }
+        },
+        "required": [
+          "api_version",
+          "shared_secret",
+          "key_id",
+          "profile_id",
+          "profile_revision",
+          "profile_configuration",
+          "encryption_parameters"
+        ],
+        "additionalProperties": true
+      },
+      "Disabled": {
+        "type": "object",
+        "properties": {
+          "api_version": {
+            "const": "v1"
+          },
+          "disabled": {
+            "const": true
+          }
+        },
+        "required": [
+          "api_version",
+          "disabled"
+        ],
+        "additionalProperties": false
+      },
+      "Deleted": {
+        "type": "object",
+        "properties": {
+          "api_version": {
+            "const": "v1"
+          },
+          "deleted": {
+            "const": true
+          }
+        },
+        "required": [
+          "api_version",
+          "deleted"
+        ],
+        "additionalProperties": false
+      },
+      "EncryptionSuite": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kdf",
+          "cipher"
+        ],
+        "description": "Algorithms assigned to customer-side key derivation and data encryption. Only supported reviewed primitive choices are accepted; this is not a full file-encryption protocol.",
+        "properties": {
+          "kdf": {
+            "enum": [
+              "hkdf-sha384",
+              "hkdf-sha512"
+            ]
+          },
+          "cipher": {
+            "const": "aes-256-gcm"
+          }
+        }
+      },
+      "EncryptionParameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kem",
+          "kdf",
+          "cipher",
+          "key_bytes",
+          "hkdf_salt_bytes",
+          "nonce_bytes",
+          "tag_bytes",
+          "execution",
+          "fresh_key_per_object_required",
+          "protocol_context_binding_required"
+        ],
+        "properties": {
+          "kem": {
+            "const": "ml-kem-1024"
+          },
+          "kdf": {
+            "enum": [
+              "hkdf-sha384",
+              "hkdf-sha512"
+            ]
+          },
+          "cipher": {
+            "const": "aes-256-gcm"
+          },
+          "key_bytes": {
+            "const": 32
+          },
+          "hkdf_salt_bytes": {
+            "const": 32
+          },
+          "nonce_bytes": {
+            "const": 12
+          },
+          "tag_bytes": {
+            "const": 16
+          },
+          "execution": {
+            "const": "customer-side"
+          },
+          "fresh_key_per_object_required": {
+            "const": true
+          },
+          "protocol_context_binding_required": {
+            "const": true
+          }
+        }
+      }
+    }
+  }
+}

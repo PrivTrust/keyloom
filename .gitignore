@@ -1,0 +1,10 @@
+/target/
+/local/
+*.sqlite*
+*.sock
+__pycache__/
+*.pyc
+
+.DS_Store
+.env
+.env.*
