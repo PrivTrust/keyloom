@@ -653,7 +653,7 @@ async fn privacy_tenant_policy_cannot_select_general_profiles_or_request_policy_
 }
 #[tokio::test]
 async fn public_only_rotation_and_digest_disabled_state_preserve_boundaries() {
-    let (_dir, app) = fixture();
+    let (dir, app) = fixture();
     let key = create(&app, "document-signing-private").await;
     let id = key["key_id"].as_str().unwrap();
     let digest = B64.encode(Sha384::digest(MARKER));
@@ -710,6 +710,16 @@ async fn public_only_rotation_and_digest_disabled_state_preserve_boundaries() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(new["replaces"], old["key_id"]);
     assert_ne!(new["key_id"], old["key_id"]);
+    let db = rusqlite::Connection::open(dir.path().join("keys.sqlite")).unwrap();
+    let audited: i64 = db.query_row(
+        "SELECT count(*) FROM audit WHERE json_extract(event,'$.operation')='register-public' AND json_extract(event,'$.state')='completed' AND json_extract(event,'$.key_id')=?1",
+        [new["key_id"].as_str().unwrap()],
+        |row| row.get(0),
+    ).unwrap();
+    assert_eq!(
+        audited, 1,
+        "replacement audit must identify the newly registered key"
+    );
 }
 
 #[tokio::test]

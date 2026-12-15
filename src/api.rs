@@ -282,7 +282,14 @@ async fn work<F>(
 where
     F: FnOnce(&App, &Principal) -> Result<Value, StatusCode> + Send + 'static,
 {
-    let id = id.filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+    let lock_id = id.filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+    // Replacement registration locks the old key, but its completion audit must
+    // identify the newly registered key, as it does for ordinary registration.
+    let id = if operation == "register-public" {
+        None
+    } else {
+        lock_id.clone()
+    };
     // Separate permit lives inside blocking task even if the HTTP request times out.
     let permit = match app.capacity.clone().try_acquire_owned() {
         Ok(p) => p,
@@ -302,7 +309,7 @@ where
         };
         internal(app.operation_lock.run(
             &app.store,
-            id.as_deref().map(|id| (p.tenant.as_str(), id)),
+            lock_id.as_deref().map(|id| (p.tenant.as_str(), id)),
             matches!(operation, "disable" | "delete" | "rotate" | "register-public"),
             execute,
         ))?
