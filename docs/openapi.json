@@ -1950,7 +1950,8 @@
           },
           "error": {
             "type": "string",
-            "enum": [
+            "description": "Service error code. Clients must accept unknown codes; additional codes may be introduced within API v1.",
+            "x-known-values": [
               "forbidden",
               "invalid_request",
               "key_disabled",

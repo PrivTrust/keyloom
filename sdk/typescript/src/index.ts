@@ -576,8 +576,8 @@ export class Client {
         },
       );
       const timer = setTimeout(() => {
+        reject(new APIError(0, "timeout"));
         req.destroy();
-        reject(new APIError(0, "transport_error"));
       }, this.#options.timeoutMs ?? 30000);
       req.on("close", () => clearTimeout(timer));
       req.on("error", (error: NodeJS.ErrnoException) => {

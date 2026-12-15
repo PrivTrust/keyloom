@@ -51,3 +51,17 @@ The review fixes preserve the existing packet bytes, algorithm choices and profi
 - Hosted CI uses Ubuntu 24.04, supported by the pinned Playwright release, and runs independent Rust service tests with two harness threads to reduce runner resource contention without increasing production request deadlines. Hosted results are verified separately on the pushed PR head.
 
 Evidence: `/tmp/keyloom-review-live.log`, `/tmp/keyloom-review-sdk-build2.log`, `/tmp/keyloom-review-root-tests-final.log`, `/tmp/keyloom-review-rust-final.log`, `/tmp/keyloom-review-clippy.log`, `/tmp/keyloom-review-python-final.log`, `/tmp/keyloom-review-ts-final.log`, `/tmp/keyloom-review-wasm-tests.log`, `/tmp/keyloom-review-browser.log`, `/tmp/keyloom-review-python-full-audit.json`, `/tmp/keyloom-review-rust-audit.json`. The provisional encryption-protocol review, production TLS/CORS gateway and broader minimum-runtime qualification gates remain open.
+
+## Follow-up transport and contract review (2026-12-15)
+
+The remaining review findings were reproduced against `9907af4` and addressed without changing packet bytes, profile revisions or the API major version:
+
+- Node's overall deadline now reports `timeout` before destroying the request. Regression tests cover a server that never sends headers and one that stalls during the response body; a timed-out mutation is sent once and is not retried.
+- Python discards closed or unexpectedly readable idle sockets before reuse, including checking buffered TLS data. Its shared client now permits eight concurrent exchanges, keeps a bounded idle connection list and cancels every active exchange on close. Tests cover peer closure, twelve concurrent callers with an eight-request limit, and cancellation of four active requests. The previous single-worker statement above describes the earlier implementation and is superseded by this bounded concurrency model.
+- The OpenAPI error code remains a string; current values are documented in `x-known-values` rather than a closed enum. The Rust contract test checks that the enum is absent and that the extension still matches the service and SDK fixture.
+
+The new stale-connection and concurrency tests fail on the previous Python transport, and the new Node deadline test fails on the previous TypeScript transport. With the fixes, host and Linux Python/TypeScript suites pass; live-only tests skipped in the standalone suites are covered by the separate integration matrix. The Rust API contract test, Rust formatting and README link checks pass. The updated SDK test image builds successfully, including Rust, Go and Java tests.
+
+The five-language real-service matrix also passes in the updated image with container networking disabled: 50 cross-language signature checks, 50 decryption checks, 185 inspected customer requests, all five sealed-state checks and no document plaintext upload in the tested private workflows. This does not change the provisional-protocol or production gateway review gates.
+
+Evidence: `/tmp/keyloom-baseline-python-regression.log`, `/tmp/keyloom-baseline-node-regression.log`, `/tmp/keyloom-current-python-all.log`, `/tmp/keyloom-current-node-review.log`, `/tmp/keyloom-current-api-contract.log`, `/tmp/keyloom-current-image-build.log` and `/tmp/keyloom-current-live-checks.log`.

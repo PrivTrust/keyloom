@@ -205,3 +205,155 @@ class ReviewTests(unittest.TestCase):
             with self.assertRaises(APIError) as error:
                 c.profiles()
             self.assertEqual(error.exception.code, "connect_failed")
+
+    def test_peer_closed_idle_connection_is_not_reused(self):
+        closed = threading.Event()
+        ports = []
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                ports.append(self.client_address[1])
+                data = b'{"api_version":"v1"}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                self.wfile.flush()
+                if len(ports) == 1:
+                    # Advertise keepalive but close afterward, as a restarting
+                    # gateway can. The client must discard it before sending.
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    self.close_connection = True
+                    closed.set()
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with Client(
+                f"http://127.0.0.1:{server.server_port}",
+                token="fixture",
+                allow_insecure_http=True,
+            ) as client:
+                client.profiles()
+                self.assertTrue(closed.wait(2))
+                client.profiles()
+                self.assertEqual(len(ports), 2)
+                self.assertNotEqual(ports[0], ports[1])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+    def test_shared_client_has_bounded_parallel_requests(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        lock = threading.Lock()
+        eight_started = threading.Event()
+        release = threading.Event()
+        active = peak = total = 0
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                nonlocal active, peak, total
+                with lock:
+                    active += 1
+                    total += 1
+                    peak = max(peak, active)
+                    if active == 8:
+                        eight_started.set()
+                release.wait(5)
+                with lock:
+                    active -= 1
+                data = b'{"api_version":"v1"}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        class Server(ThreadingHTTPServer):
+            request_queue_size = 16
+
+        server = Server(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with Client(
+                f"http://127.0.0.1:{server.server_port}",
+                token="fixture",
+                allow_insecure_http=True,
+                timeout=10,
+            ) as client, ThreadPoolExecutor(max_workers=12) as executor:
+                calls = [executor.submit(client.profiles) for _ in range(12)]
+                try:
+                    self.assertTrue(eight_started.wait(3), "requests serialized")
+                    with lock:
+                        self.assertEqual(active, 8)
+                finally:
+                    release.set()
+                for call in calls:
+                    self.assertEqual(call.result()["api_version"], "v1")
+                self.assertEqual(total, 12)
+                self.assertEqual(peak, 8)
+        finally:
+            release.set()
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+    def test_close_cancels_every_active_request(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        lock = threading.Lock()
+        all_started = threading.Event()
+        release = threading.Event()
+        started = 0
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                nonlocal started
+                with lock:
+                    started += 1
+                    if started == 4:
+                        all_started.set()
+                release.wait(5)
+                self.close_connection = True
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with Client(
+                f"http://127.0.0.1:{server.server_port}",
+                token="fixture",
+                allow_insecure_http=True,
+                timeout=10,
+            ) as client, ThreadPoolExecutor(max_workers=4) as executor:
+                calls = [executor.submit(client.profiles) for _ in range(4)]
+                try:
+                    self.assertTrue(all_started.wait(3))
+                    client.close()
+                    for call in calls:
+                        with self.assertRaises(APIError) as error:
+                            call.result(timeout=2)
+                        self.assertEqual(error.exception.code, "canceled")
+                finally:
+                    release.set()
+        finally:
+            release.set()
+            server.shutdown()
+            server.server_close()
+            thread.join()

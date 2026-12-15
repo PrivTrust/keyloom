@@ -8,8 +8,11 @@ fn service_error_codes_match_openapi_and_sdk_fixture() {
         serde_json::json!(pqc_service::api::ERROR_CODES),
         fixture["service_codes"]
     );
+    let error = &openapi["components"]["schemas"]["Error"]["properties"]["error"];
+    assert_eq!(error["type"], "string");
+    assert!(error.get("enum").is_none());
     assert_eq!(
-        openapi["components"]["schemas"]["Error"]["properties"]["error"]["enum"],
+        openapi["components"]["schemas"]["Error"]["properties"]["error"]["x-known-values"],
         fixture["service_codes"]
     );
 }

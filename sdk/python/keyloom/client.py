@@ -4,6 +4,7 @@ import http.client
 import json
 import math
 import queue
+import select
 import threading
 import time
 import socket
@@ -105,9 +106,10 @@ class Client:
             timeout,
             tls_context or ssl.create_default_context(),
         )
-        self._capacity = threading.BoundedSemaphore(1)
+        self._capacity = threading.BoundedSemaphore(8)
         self._pool_lock = threading.Lock()
-        self._connection, self._idle_since, self._active = None, 0, None
+        self._idle = []
+        self._active = {}
         self._closed = threading.Event()
         self._message = allow_message_signing
 
@@ -118,12 +120,12 @@ class Client:
         """Close idle/active sockets without retaining credentials in diagnostics."""
         self._closed.set()
         with self._pool_lock:
-            if self._connection:
-                self._connection.close()
-                self._connection = None
-            active = self._active
-        if active:
-            self._abort(*active)
+            for conn, _ in self._idle:
+                conn.close()
+            self._idle.clear()
+            active = list(self._active.items())
+        for cancel, sockets in active:
+            self._abort(cancel, sockets)
 
     def __enter__(self):
         return self
@@ -151,6 +153,21 @@ class Client:
             )
         return http.client.HTTPConnection(u.hostname, u.port, timeout=remaining)
 
+    @staticmethod
+    def _reusable(conn, idle_since):
+        sock = conn.sock
+        if sock is None or time.monotonic() - idle_since > 30:
+            return False
+        try:
+            # Buffered TLS data is not necessarily visible to select(). Any data
+            # on an idle HTTP connection is unexpected; never consume or retry it.
+            if isinstance(sock, ssl.SSLSocket) and sock.pending():
+                return False
+            readable, _, exceptional = select.select([sock], [], [sock], 0)
+            return not readable and not exceptional
+        except (OSError, ValueError):
+            return False
+
     def _request(self, method, path, body=None):
         deadline = time.monotonic() + self._timeout
         if self._closed.is_set():
@@ -164,12 +181,14 @@ class Client:
         cancel, sockets = threading.Event(), []
         result = queue.Queue(maxsize=1)
         with self._pool_lock:
-            conn = self._connection
-            self._connection = None
-            if conn and time.monotonic() - self._idle_since > 30:
-                conn.close()
-                conn = None
-            self._active = (cancel, sockets)
+            conn = None
+            while self._idle:
+                candidate, idle_since = self._idle.pop()
+                if self._reusable(candidate, idle_since):
+                    conn = candidate
+                    break
+                candidate.close()
+            self._active[cancel] = sockets
 
         def exchange():
             nonlocal conn
@@ -244,8 +263,7 @@ class Client:
                 if conn and (not success or cancel.is_set() or self._closed.is_set()):
                     conn.close()
                 with self._pool_lock:
-                    if self._active and self._active[0] is cancel:
-                        self._active = None
+                    self._active.pop(cancel, None)
                 self._capacity.release()
 
         threading.Thread(target=exchange, daemon=True, name="keyloom-request").start()
@@ -259,10 +277,12 @@ class Client:
                 raise error
             if reusable and reusable.sock is not None:
                 with self._pool_lock:
-                    if not self._closed.is_set() and not cancel.is_set():
-                        if self._connection:
-                            self._connection.close()
-                        self._connection, self._idle_since = reusable, time.monotonic()
+                    if (
+                        not self._closed.is_set()
+                        and not cancel.is_set()
+                        and len(self._idle) < 8
+                    ):
+                        self._idle.append((reusable, time.monotonic()))
                     else:
                         reusable.close()
             return value

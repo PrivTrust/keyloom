@@ -117,3 +117,36 @@ test("shared service codes, response-read transport errors and keepalive", async
     await new Promise((r) => server.close(r));
   }
 });
+
+test("overall request deadline reports timeout, including after headers", async () => {
+  for (const partialResponse of [false, true]) {
+    let requests = 0;
+    const server = createServer((req, res) => {
+      requests++;
+      if (partialResponse) {
+        res.writeHead(200, { "Content-Length": 1000 });
+        res.write('{"api_version":');
+      }
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const client = new Client("http://127.0.0.1:" + server.address().port, {
+      token: "fixture",
+      allowInsecureHttp: true,
+      timeoutMs: 200,
+    });
+    try {
+      await assert.rejects(
+        client.createKey("document-signing-private"),
+        (error) =>
+          error instanceof APIError &&
+          error.status === 0 &&
+          error.code === "timeout",
+      );
+      assert.equal(requests, 1, "mutations must not be retried");
+    } finally {
+      client.close();
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
+});
