@@ -2,6 +2,10 @@
 
 Initial implementation of a CNSA 2.0 algorithm-aligned software key service using ML-KEM-1024 (FIPS 203), pure ML-DSA-87 (FIPS 204), AES-256-GCM storage, and SHA-384 token hashing. All application code is Rust. Private keys are generated inside the service and have no export endpoint. This is an implementation baseline; formal CNSA 2.0 compliance is **not established**. The software modules are not claimed CMVP validated. See the [CNSA 2.0 requirements and blockers](docs/cnsa2.md).
 
+## Client SDKs
+
+[Python, TypeScript/Node.js, Go, Rust and Java SDKs](sdk/README.md) live under `sdk/`. They support the customer API, local document hashing and local AES encryption helpers. The Rust SDK also has [WebAssembly bindings and a browser Fetch adapter](sdk/rust/wasm/README.md). SDK 0.1.0 packages are not yet published to external registries; the application encryption format remains provisional pending independent protocol review.
+
 ## API versions and profiles
 
 The HTTP contract is versioned at `/v1`. Profiles are configuration data, separate from API versions. A client can request `document-signing` without naming a revision; the service resolves the active revision at key creation. Each key permanently records its complete profile revision. Changing the default affects newly created keys only.

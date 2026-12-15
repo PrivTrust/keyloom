@@ -1,0 +1,188 @@
+import base64, copy, hashlib, json, os, threading, unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from keyloom import (
+    Client,
+    APIError,
+    ProtocolError,
+    signing_input,
+    derive_key,
+    decrypt_local,
+    encrypt_local,
+    decode64,
+)
+from keyloom.crypto import encryption_header
+
+F = Path(__file__).resolve().parents[2] / "fixtures"
+
+
+class SDKTests(unittest.TestCase):
+    def test_digest_vectors(self):
+        for c in json.loads((F / "digest-envelope-v1.json").read_text())["cases"]:
+            self.assertEqual(
+                signing_input(
+                    c["profile"], c["key_id"], bytes.fromhex(c["digest_hex"])
+                ).hex(),
+                c["signing_input_hex"],
+            )
+
+    def test_kdf_vectors(self):
+        for c in json.loads((F / "encryption-kdf.json").read_text())["cases"]:
+            self.assertEqual(
+                derive_key(
+                    c["kdf"],
+                    bytes.fromhex(c["shared_secret_hex"]),
+                    bytes.fromhex(c["salt_hex"]),
+                    bytes.fromhex(c["info_hex"]),
+                ).hex(),
+                c["derived_key_hex"],
+            )
+
+    def test_encryption_vectors_and_tampering(self):
+        for c in json.loads((F / "local-aes-v1.json").read_text())["cases"]:
+            key, exchange, packet = c["key"], c["exchange"], c["packet"]
+            self.assertEqual(encryption_header(key, packet).hex(), c["header_hex"])
+            self.assertEqual(
+                decrypt_local(key, exchange, packet).hex(), c["plaintext_hex"]
+            )
+            generated = encrypt_local(key, exchange, b"private", b"context")
+            self.assertEqual(decrypt_local(key, exchange, generated), b"private")
+            self.assertNotEqual(generated["salt"], packet["salt"])
+            for field in ("salt", "nonce", "aad", "kem_ciphertext", "ciphertext"):
+                bad = copy.deepcopy(packet)
+                b = bytearray(decode64(bad[field]))
+                b[0] ^= 1
+                bad[field] = base64.b64encode(b).decode()
+                with self.subTest(field=field), self.assertRaises(ProtocolError):
+                    decrypt_local(key, exchange, bad)
+            for field, value in [
+                ("kdf", "hkdf-unknown"),
+                ("profile_revision", 99),
+                ("key_id", "f" * 32),
+                ("format", "v2"),
+                ("extra", "x"),
+            ]:
+                bad = copy.deepcopy(packet)
+                bad[field] = value
+                with self.assertRaises(ProtocolError):
+                    decrypt_local(key, exchange, bad)
+
+    def test_fail_closed_and_no_message_default(self):
+        with self.assertRaises(ProtocolError):
+            Client("http://localhost", token="test")
+        c = Client("https://example.test", token="test")
+        self.assertNotIn("test", repr(c))
+        with self.assertRaises(ProtocolError):
+            c.sign_message("0" * 32, b"document")
+        with self.assertRaises(ProtocolError):
+            c.get_key("../system/unseal")
+        for value in ("AA", "AB==", "a===", "@@=="):
+            with self.assertRaises(ProtocolError):
+                decode64(value)
+
+    def test_no_redirect_or_error_reflection(self):
+        seen = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.path)
+                status = 302 if len(seen) == 1 else 503
+                self.send_response(status)
+                self.send_header("Location", "http://127.0.0.1:1/leak")
+                self.end_headers()
+                self.wfile.write(
+                    json.dumps({"error": "secret-token-and-document"}).encode()
+                )
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            c = Client(
+                f"http://127.0.0.1:{server.server_port}",
+                token="secret-token",
+                allow_insecure_http=True,
+            )
+            for status in (302, 503):
+                with self.assertRaises(APIError) as e:
+                    c.profiles()
+                self.assertEqual(e.exception.status, status)
+                self.assertNotIn("secret", str(e.exception))
+            self.assertEqual(seen, ["/v1/profiles", "/v1/profiles"])
+        finally:
+            server.shutdown()
+            server.server_close()
+            t.join()
+
+    @unittest.skipUnless(
+        os.environ.get("KEYLOOM_TEST_CONFIG"), "live service fixture not requested"
+    )
+    def test_live(self):
+        cfg = json.loads(Path(os.environ["KEYLOOM_TEST_CONFIG"]).read_text())
+        c = Client("http://localhost", token=cfg["token"], unix_socket=cfg["socket"])
+        doc = decode64(cfg["document"])
+        out = Path(cfg["output"])
+        if os.environ.get("KEYLOOM_TEST_PHASE") == "sealed":
+            with self.assertRaises(APIError) as error:
+                c.profiles()
+            self.assertEqual(
+                (error.exception.status, error.exception.code), (503, "sealed")
+            )
+            return
+        if os.environ.get("KEYLOOM_TEST_PHASE") == "produce":
+            result = {}
+            for n in ("384", "512"):
+                result["signature" + n] = c.sign_document(cfg["sign" + n], doc)
+                result["packet" + n] = c.encrypt_document(
+                    cfg["enc" + n], doc, b"customer=private"
+                )
+            (out / "python.json").write_text(json.dumps(result))
+            self.assertEqual(c.profiles()["api_version"], "v1")
+            registered = c.register_public(
+                "customer-encryption-sha512", decode64(cfg["public_keys"][0]), 1
+            )
+            exchange = c.encapsulate(registered["key_id"])
+            self.assertEqual(len(decode64(exchange["shared_secret"])), 32)
+            with self.assertRaises(APIError) as error:
+                c.decapsulate(registered["key_id"], decode64(exchange["ciphertext"]))
+            self.assertEqual(error.exception.status, 403)
+            raw = Client(
+                "http://localhost",
+                token=cfg["token"],
+                unix_socket=cfg["socket"],
+                allow_message_signing=True,
+            )
+            message_key = raw.create_key("document-signing", 2)
+            message = json.dumps(
+                dict(purpose=message_key["context"], payload=dict(fixture="python"))
+            ).encode()
+            message_signature = raw.sign_message(message_key["key_id"], message)
+            self.assertTrue(
+                raw.verify_message(
+                    message_key["key_id"],
+                    message,
+                    decode64(message_signature["signature"]),
+                )["valid"]
+            )
+            temp = c.create_key("encryption-standard", 1)
+            rot = c.rotate_key(temp["key_id"], "encryption-sha512", 1)
+            c.disable_key(temp["key_id"])
+            c.delete_key(temp["key_id"])
+            self.assertEqual(c.get_key(rot["key_id"])["profile_revision"], 1)
+        else:
+            for p in out.glob("*.json"):
+                result = json.loads(p.read_text())
+                for n in ("384", "512"):
+                    self.assertTrue(
+                        c.verify_document(cfg["sign" + n], doc, result["signature" + n])
+                    )
+                    self.assertEqual(
+                        c.decrypt_document(cfg["enc" + n], result["packet" + n]), doc
+                    )
+
+
+if __name__ == "__main__":
+    unittest.main()

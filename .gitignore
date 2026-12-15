@@ -8,3 +8,10 @@ __pycache__/
 .DS_Store
 .env
 .env.*
+/sdk/**/node_modules/
+/sdk/**/dist/
+/sdk/**/.venv/
+/sdk/**/*.egg-info/
+/sdk/**/build/
+/sdk/**/target/
+/sdk/rust/wasm/pkg/

@@ -8,3 +8,12 @@
 !config/
 !config/**
 !LICENSE
+!sdk/
+!sdk/**
+sdk/**/node_modules/
+sdk/**/dist/
+sdk/**/target/
+sdk/**/__pycache__/
+sdk/**/*.egg-info/
+sdk/**/.venv/
+sdk/rust/wasm/pkg/

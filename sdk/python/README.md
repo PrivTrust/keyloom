@@ -1,0 +1,19 @@
+# Python SDK
+
+From the repository root: `python3 -m pip install -e sdk/python` (Python 3.10+).
+
+```python
+from pathlib import Path
+from keyloom import Client
+
+client = Client(
+    "http://localhost",
+    token=Path("local/secrets/client-token").read_text(),
+    unix_socket=str(Path("local/run/api.sock").resolve()),
+)
+key = client.create_key("document-signing-private-sha512", profile_revision=1)
+signature = client.sign_document(key, b"document remains local")
+assert client.verify_document(key, b"document remains local", signature)
+```
+
+Use the configured customer socket path. For a TLS gateway, omit `unix_socket` and use its HTTPS URL. `APIError` has `status` and sanitized `code`; `ProtocolError` means unsupported or inconsistent protocol data. Responses/key metadata are Python dictionaries. See the [shared guide](../README.md) for encryption examples, explicit message-signing opt-in, custody, provisional-format limits and testing. API clients are stateless per request; caller-owned metadata must not be mutated while shared between threads.
