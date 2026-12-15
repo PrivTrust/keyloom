@@ -1,0 +1,84 @@
+# SDK 0.1.0 validation — 2026-12-14
+
+Scope: Python, TypeScript/Node.js, Go, Rust and Java clients on `feature/clientv1`. This records local source validation, not a registry publication, production deployment, independent protocol review or CNSA/module certification.
+
+## Verified locally
+
+- All five implementations match the existing Rust service's frozen SHA-384/SHA-512 digest-statement vectors, including UTF-8 context byte lengths.
+- All five match independently computed RFC 5869 HKDF-SHA-384/SHA-512 vectors and independently generated provisional local AES-GCM packet/header vectors.
+- Tests reject altered ciphertext, salt, nonce, AAD, KEM ciphertext, format, key/profile revision and unsupported KDFs; strict base64 and raw-message opt-in guards are exercised. Local encryption round trips use fresh randomness.
+- Python, TypeScript, Go and Java transport tests reject default HTTP-over-TCP, do not follow redirects and sanitize error responses; Rust exercises default transport/message/policy guards and real Unix-socket service requests. HTTPS certificate acceptance/rotation, proxies and a real remote gateway were not end-to-end tested.
+- A disposable actual Rust service starts sealed, is explicitly initialized/unsealed using fixture-only operator material, and serves SDK requests through an inspecting Unix-socket proxy. No real credentials/customer data are used.
+- Every SDK exercised all 13 customer API operations: discovery; key create/get/rotate/disable/delete; public registration; digest sign/verify; explicit opt-in message sign/verify; encapsulate/decapsulate. Customer-held server decapsulation was rejected with 403 in each SDK.
+- Each SDK produced signatures and encryption packets for both digest/KDF choices. Every SDK then verified/decrypted all five producers: **50 signature checks + 50 decryption checks**. These signature checks call the real service; they do not establish bundled offline ML-DSA verification.
+- The proxy inspected **185 customer requests**, checked allowed request field names and rejected the original document marker/base64 document if submitted. High-level document operations transmitted digests or KEM material only. Separate raw-message tests intentionally sent a public purpose-bound test message after explicit opt-in.
+- All five SDKs surfaced the actual service's authenticated `503 sealed` response after manual reseal. The fixture service, Unix proxy, keys and temporary outputs were cleaned up.
+- Rust SDK formatting and all-target Clippy passed. Go formatting, tests and vet passed. Python syntax/undefined-name checks passed; TypeScript compiled with strict checking. Java compiled/tests ran targeting JDK 17 on JDK 21. Package/runtime metadata includes ELv2; production service code and dependencies were unchanged.
+- Rust SDK dependency audit reported zero known vulnerabilities and no warnings using advisory commit `65a1036c9f9dd0462391d097dc7c0933d33e7e65` (database updated `2026-12-14T16:56:49+01:00`). npm reported no known dependency vulnerabilities during installation. This is point-in-time advisory evidence, not proof of absence of defects.
+
+Linux ARM64 validation used the SDK development image with the current SDK source snapshot copied in and rebuilt before tests, retaining cached toolchain dependencies. The development image is deliberately separate from the hardened production image. The inspection proxy closes responses and supports concurrent SDK connections; its test-only behavior is not a production gateway implementation. Hosted GitHub Actions checks were configured but had not run at the time of this local validation.
+
+Evidence logs from this run:
+
+- `/tmp/keyloom-sdk-current-live2.log`: all five producer/consumer and sealed-state phases plus matrix summary.
+- `/tmp/keyloom-all-sdk-build-final.log`: Linux development build and language tests.
+- `/tmp/keyloom-rust-clippy-final.log`, `/tmp/keyloom-rust-audit.json`: Rust lint/advisories.
+- `/tmp/keyloom-go-tests.log`: Go tests/vet.
+
+## Remaining release gates
+
+The application-specific `keyloom-local-aes-v1` format remains **provisional pending independent cryptographic/protocol review**. No standardized encryption-protocol, replay protection, offline ML-DSA verifier, bundled local ML-KEM provider, production browser-gateway qualification, streaming file API, HSM assurance or complete memory-erasure guarantee is claimed. Minimum runtime versions and non-ARM64 operating environments still need a release matrix beyond the local runtimes tested here. External package registries and Go module tags have not been published. See [README.md](README.md) and [protocol.md](protocol.md) for the exact supported interfaces and custody boundaries.
+
+## WebAssembly extension (2026-12-14)
+
+The Rust SDK now builds a release `wasm32-unknown-unknown` module with wasm-bindgen 0.2.130. Native HTTP/Unix transport is isolated into a native-only module; the existing public native SDK API and shared local cryptography are retained. Native Rust tests and Clippy pass. WASM-target Clippy also passes.
+
+Four Node tests execute the generated web-target module and cover digest/HKDF/AES golden vectors, local fresh-random encryption, tampered packets and sanitized errors. A separate Fetch adapter test fixture checks digest/KEM-only document requests, raw-message opt-in, sealed errors, redirects, deadlines and response-size limits. Real headless Chromium executes the module for both digest/KDF/encryption choices and hashes a selected local file with no upload observed by the local fixture server. These tests do not establish browser-to-production TLS/CORS gateway interoperability; that deployment integration remains open. The prior five-language actual-service matrix above was not repeated for the browser adapter.
+
+Evidence: `/tmp/keyloom-wasm-build-final.log` (release build; the subsequent Clippy command initially lacked its tool component), `/tmp/keyloom-wasm-clippy.log` (successful WASM lint after installing the component), `/tmp/keyloom-wasm-native-tests.log`, `/tmp/keyloom-wasm-native-clippy.log`, `/tmp/keyloom-wasm-node-tests.log`, `/tmp/keyloom-wasm-browser-tests.log`. Chromium required running the isolated local test outside the desktop sandbox because sandboxed browser launch was denied. The separate WASM GitHub Actions job was configured but had not run at the time of this local validation. Generated WASM/JS artifacts are ignored, not committed or published. The service remains native, and the existing provisional encryption-format review gate remains unchanged.
+
+## PR #1 review fixes (2026-12-15)
+
+The review fixes preserve the existing packet bytes, algorithm choices and profile revisions. Because SDK 0.1.0 is not published, local/high-level decryption signatures now require an explicit trusted expected-AAD argument before decapsulation; callers must update their source. Empty context must also be acknowledged explicitly. Cross-record substitution is rejected, while replay/version authorization remains an application responsibility.
+
+- All five SDKs passed 16 MiB local round trips, wrong-record AAD rejection and additive descriptor-metadata checks. Known sizes, KDF/cipher choices and safety flags still fail closed. Canonical base64 validation remains intact without the V8 regex stack failure.
+- The five-language real-service matrix was rerun: 50 cross-language signature checks, 50 decryption checks, all 13 customer operations, 185 inspected customer requests and all five sealed-state checks passed. Expected AAD never appears in decapsulation requests.
+- A shared service error-code fixture is checked against OpenAPI, the service catalog and every SDK. HTTP 408 retains `request_timeout`. Native transport failures use sanitized diagnostic categories; Go context cancellation/deadline identity is preserved, Java Unix interruption is restored, and Rust response I/O failures remain transport errors. These categories do not establish that retrying a mutation is safe.
+- Python slow-header/body tests enforce an overall deadline, and a delayed-connect test confirms no application request is sent after expiry. One in-flight worker per client bounds background DNS/connect work. Python/Node/Go connection reuse is enabled and checked; explicit connection cleanup is documented. Go authentication and entropy errors have stable exported identities.
+- Python now requires cryptography 51.0.1 or newer without the obsolete major-version cap. The audited environment was upgraded to patched pip as well; Python audit reported no known vulnerabilities. Rust audit reported zero known vulnerabilities/no warnings with advisory commit `e38d1f9528843c0beafa140dfd9f646e74728dec`.
+- WASM accepts only checked Uint8Array inputs, including direct exports. ArrayBuffer/string/other typed-array inputs are rejected before document operations can send a request. Direct exports throw JavaScript Error objects; the browser facade normalizes them to ProtocolError. The library dependency permits compatible wasm-bindgen versions; the project lockfile and matching CLI still reproduce its own build.
+- Six generated-WASM Node tests passed, including the 16 MiB boundary and typed error assertions. Actual Chromium tests passed both algorithm choices and local file hashing with no upload observed by the fixture server. Native service all-feature tests, native/WASM SDK lint and language regressions passed locally.
+- Hosted CI uses Ubuntu 24.04, supported by the pinned Playwright release, and runs independent Rust service tests with two harness threads to reduce runner resource contention without increasing production request deadlines. Hosted results are verified separately on the pushed PR head.
+
+Evidence: `/tmp/keyloom-review-live.log`, `/tmp/keyloom-review-sdk-build2.log`, `/tmp/keyloom-review-root-tests-final.log`, `/tmp/keyloom-review-rust-final.log`, `/tmp/keyloom-review-clippy.log`, `/tmp/keyloom-review-python-final.log`, `/tmp/keyloom-review-ts-final.log`, `/tmp/keyloom-review-wasm-tests.log`, `/tmp/keyloom-review-browser.log`, `/tmp/keyloom-review-python-full-audit.json`, `/tmp/keyloom-review-rust-audit.json`. The provisional encryption-protocol review, production TLS/CORS gateway and broader minimum-runtime qualification gates remain open.
+
+## Follow-up transport and contract review (2026-12-15)
+
+The remaining review findings were reproduced against `9907af4` and addressed without changing packet bytes, profile revisions or the API major version:
+
+- Node's overall deadline now reports `timeout` before destroying the request. Regression tests cover a server that never sends headers and one that stalls during the response body; a timed-out mutation is sent once and is not retried.
+- Python discards closed or unexpectedly readable idle sockets before reuse, including checking buffered TLS data. Its shared client now permits eight concurrent exchanges, keeps a bounded idle connection list and cancels every active exchange on close. Tests cover peer closure, twelve concurrent callers with an eight-request limit, and cancellation of four active requests. The previous single-worker statement above describes the earlier implementation and is superseded by this bounded concurrency model.
+- The OpenAPI error code remains a string; current values are documented in `x-known-values` rather than a closed enum. The Rust contract test checks that the enum is absent and that the extension still matches the service and SDK fixture.
+
+The new stale-connection and concurrency tests fail on the previous Python transport, and the new Node deadline test fails on the previous TypeScript transport. With the fixes, host and Linux Python/TypeScript suites pass; live-only tests skipped in the standalone suites are covered by the separate integration matrix. The Rust API contract test, Rust formatting and README link checks pass. The updated SDK test image builds successfully, including Rust, Go and Java tests.
+
+The five-language real-service matrix also passes in the updated image with container networking disabled: 50 cross-language signature checks, 50 decryption checks, 185 inspected customer requests, all five sealed-state checks and no document plaintext upload in the tested private workflows. This does not change the provisional-protocol or production gateway review gates.
+
+Evidence: `/tmp/keyloom-baseline-python-regression.log`, `/tmp/keyloom-baseline-node-regression.log`, `/tmp/keyloom-current-python-all.log`, `/tmp/keyloom-current-node-review.log`, `/tmp/keyloom-current-api-contract.log`, `/tmp/keyloom-current-image-build.log` and `/tmp/keyloom-current-live-checks.log`.
+
+## Concurrency and cancellation follow-up (2026-12-15)
+
+Two shutdown defects were reproduced against `5358061`: Node dispatched four agent-queued mutations after closing a client with twelve requests, and Python left nine callers waiting through stalled connection deadlines, misclassifying the capacity waiter as a timeout. The fixes preserve customer API signatures, profile definitions and packet formats.
+
+- Node tracks pending requests explicitly, settles both active and queued requests as canceled on close, and destroys their request objects before destroying the agent. The regression checks twelve mutations, eight dispatched requests, cancellation of all twelve and rejection of subsequent calls.
+- Python uses close-aware condition waits for its eight worker slots and publishes cancellation directly to waiting callers. Late DNS/connect workers cannot block on a full result queue, cannot send after cancellation and retain capacity until they exit. The regression holds eight connects, queues another caller, closes the client and checks prompt cancellation, final capacity cleanup and no late requests.
+- The service now uses shared lifecycle admission and a fixed collection of tenant/key lock stripes. Normal key use can overlap; disable, delete, rotation and public-key replacement registration coordinate exclusively with use of the affected key. SQLite and durable audit writes remain serialized. Operator lifecycle transitions use exclusive admission.
+- Replacement registration keeps separate lock and audit identities: it locks the replaced key while the completion audit identifies the newly registered key. The audit regression fails on the initial concurrency implementation and passes after separating those identifiers.
+- Data-worker panic handling marks the service faulted, releases its shared admission and drains peers before clearing wrapping-key memory. It preserves shutdown state and avoids trying to acquire an exclusive lifecycle lock while retaining its own reader.
+- Service regressions cover parallel same-key crypto, disable waiting for private work, reseal waiting for every parallel reader, a worker panic while another private operation is active, and simultaneous worker panics. All fourteen sealing/lifecycle tests pass on the host and Linux.
+- Host Python and TypeScript suites pass. A clean pinned-toolchain Linux rebuild passes formatting, all-target/all-feature Clippy and the all-feature service suite. SDK image construction also passes Rust, Go and Java tests. Standalone SDK suites skip their live-only fixture; the separate five-language live-service matrix covers those operations.
+- The five-language matrix passes with container networking disabled: 50 signature checks, 50 decryption checks, 185 inspected customer requests, all five sealed-state checks and no plaintext document upload in the tested private workflows.
+
+The new [async integration guide](async.md) documents blocking-client lifetimes, bounded executors, Node/browser CPU offload, ownership and cancellation limits. It does not introduce native async APIs for the blocking SDKs or automatic worker offload for Node/WASM. Those execution models and the existing protocol/production qualification gates remain explicit.
+
+Evidence: `/tmp/keyloom-concurrency-python.log`, `/tmp/keyloom-concurrency-node.log`, `/tmp/keyloom-concurrency-service.log`, `/tmp/keyloom-concurrency-sealing.log`, `/tmp/keyloom-concurrency-linux-build.log`, `/tmp/keyloom-concurrency-linux-live.log` `/tmp/keyloom-concurrency-linux-final.log`, `/tmp/keyloom-concurrency-audit-baseline.log`, `/tmp/keyloom-concurrency-service-final.log` and `/tmp/keyloom-concurrency-linux-audit-final.log`.

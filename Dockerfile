@@ -10,6 +10,8 @@ RUN cargo build --locked --release --bin pqc-service && test -x target/release/p
 FROM build AS test
 COPY tests ./tests
 COPY config ./config
+COPY sdk/fixtures/errors-v1.json ./sdk/fixtures/errors-v1.json
+COPY docs/openapi.json ./docs/openapi.json
 RUN cargo test --locked --all-features
 
 FROM scratch

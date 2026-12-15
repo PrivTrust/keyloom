@@ -83,7 +83,7 @@ A server cannot stop a caller from transmitting arbitrary bytes. A caller could 
 
 Digests and operational metadata can themselves be sensitive; predictable documents can be recognized from their hashes. The service never logs or audits request bodies, digests, signatures' signed input, public-key registration bodies, private keys, AES keys, or shared secrets. Audit records contain caller/tenant, key/profile identity and revision, operation, request ID, outcome, and time. Existing general message-signing customers intentionally transmit their signing messages, and must not be told that their profile is digest-only.
 
-This change supplies server APIs, a machine-readable OpenAPI contract, and language-neutral test vectors. Packaged multi-language SDKs and a production file-encryption envelope are not yet shipped. Existing CNSA qualification and independent protocol/security-review gates remain open; see `cnsa2.md` and `security.md`.
+The repository now includes [Python, TypeScript, Go, Rust and Java SDKs](../sdk/README.md), a machine-readable OpenAPI contract and language-neutral test vectors. The SDK 0.1.0 local encryption format is provisional and requires independent protocol review before production use; packages have not been published to external registries. Existing CNSA qualification and independent protocol/security-review gates remain open; see `cnsa2.md` and `security.md`.
 
 ## Selecting a named composition
 

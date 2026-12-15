@@ -1,0 +1,21 @@
+{
+  "description": "Public test inputs; independently computed RFC 5869 Extract/Expand with Python standard-library HMAC. Info is test-only, not a production application protocol.",
+  "cases": [
+    {
+      "kdf": "hkdf-sha384",
+      "cipher": "aes-256-gcm",
+      "shared_secret_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "salt_hex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "info_hex": "53444b20484b444620696e7465726f7065726162696c69747920766563746f72202874657374206f6e6c7929",
+      "derived_key_hex": "641511b66162c6b0d2f1ebc68418cd86f0352b041ba078e95852b86369304f94"
+    },
+    {
+      "kdf": "hkdf-sha512",
+      "cipher": "aes-256-gcm",
+      "shared_secret_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "salt_hex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "info_hex": "53444b20484b444620696e7465726f7065726162696c69747920766563746f72202874657374206f6e6c7929",
+      "derived_key_hex": "defc9ae1648e7ed74ea85b3c328f65d0aaccf1318c2aa4a1f637ca639ee1401b"
+    }
+  ]
+}

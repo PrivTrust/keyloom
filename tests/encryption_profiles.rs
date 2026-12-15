@@ -60,7 +60,7 @@ fn app(path: &std::path::Path, registry: Registry) -> axum::Router {
         principals: vec![principal],
         capacity: Arc::new(tokio::sync::Semaphore::new(32)),
         http_capacity: Arc::new(tokio::sync::Semaphore::new(32)),
-        operation_lock: Mutex::new(()),
+        operation_lock: Default::default(),
     }))
 }
 async fn call(app: &axum::Router, method: &str, path: &str, body: Value) -> (StatusCode, Value) {

@@ -77,7 +77,7 @@ fn fixture_with(registry: Registry, restricted: bool) -> (TempDir, axum::Router)
         principals,
         http_capacity: Arc::new(tokio::sync::Semaphore::new(32)),
         capacity: Arc::new(tokio::sync::Semaphore::new(32)),
-        operation_lock: Mutex::new(()),
+        operation_lock: Default::default(),
     });
     (dir, router(app))
 }

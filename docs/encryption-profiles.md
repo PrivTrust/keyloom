@@ -47,7 +47,7 @@ SDKs must validate these against the locally allowed and pinned configuration, f
 
 A **reviewed application protocol is still required** to define the precise HKDF `info`, context/transcript binding, AEAD associated data, object identity, authenticated metadata encoding, nonce/key lifecycle, data envelope, size limits, and streaming/chunking rules. Algorithm selection alone is not a complete encryption protocol. Bind the relevant purpose/context, profile identity and revision, algorithms, key identity, and KEM/application transcript as specified by that protocol. Do not concatenate ambiguous strings or assume an unreviewed test format is a standard. This change does not claim to implement HPKE, CMS, or another standardized file/message encryption envelope.
 
-The server enforces definition validity and API policy; it cannot inspect or prove how the customer's SDK performed local HKDF/AES. These descriptor flags are client requirements, not remote attestation that a client complied. Packaged SDKs and a production encryption-envelope protocol are not delivered in this change.
+The server enforces definition validity and API policy; it cannot inspect or prove how the customer's SDK performed local HKDF/AES. These descriptor flags are client requirements, not remote attestation that a client complied. [SDK 0.1.0](../sdk/README.md) now implements local HKDF/AES helpers and a versioned application packet in five languages. That packet remains provisional pending independent protocol review; it is not a production-qualified encryption protocol.
 
 ## Custody and data boundary
 

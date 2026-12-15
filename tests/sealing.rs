@@ -55,7 +55,7 @@ fn build(path: &std::path::Path) -> (Arc<App>, Router, Router) {
         principals: vec![principal],
         capacity: Arc::new(tokio::sync::Semaphore::new(32)),
         http_capacity: Arc::new(tokio::sync::Semaphore::new(32)),
-        operation_lock: Mutex::new(()),
+        operation_lock: Default::default(),
     });
     let data = api::router(app.clone());
     let controls = operator::router(
@@ -325,7 +325,7 @@ fn hold_operation(
     let (started, started_rx) = mpsc::channel();
     let (release, release_rx) = mpsc::channel();
     let worker = std::thread::spawn(move || {
-        let _gate = app.operation_lock.lock().unwrap();
+        let _gate = app.operation_lock.write().unwrap();
         let _record = id.map(|id| app.store.load("tenant", &id).unwrap());
         started.send(()).unwrap();
         release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -396,7 +396,7 @@ async fn controlled_unwinding_fault_clears_access_and_requires_restart() {
     let key = create(&data).await;
     let id = key["key_id"].as_str().unwrap();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _gate = app.operation_lock.lock().unwrap();
+        let _gate = app.operation_lock.write().unwrap();
         let _fault = app.store.panic_guard();
         let _record = app.store.load("tenant", id).unwrap();
         panic!("injected crypto worker fault");
@@ -472,4 +472,185 @@ async fn malformed_and_oversized_unseal_inputs_are_not_reflected_or_applied() {
     );
     assert_eq!(app.store.state(), "sealed");
     assert!(!app.store.initialized());
+}
+
+fn hold_shared_operation(
+    app: Arc<App>,
+    id: String,
+) -> (
+    mpsc::Receiver<()>,
+    mpsc::Sender<()>,
+    std::thread::JoinHandle<()>,
+) {
+    let (started, started_rx) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        app.operation_lock
+            .run(&app.store, Some(("tenant", &id)), false, || {
+                let _record = app.store.load("tenant", &id).unwrap();
+                started.send(()).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            })
+            .unwrap();
+    });
+    (started_rx, release, worker)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shared_crypto_runs_in_parallel_but_key_disable_waits_for_private_work() {
+    let (_dir, app, data, control) = fixture();
+    assert_eq!(unlock(&control, true).await.0, StatusCode::OK);
+    let id = create(&data).await["key_id"].as_str().unwrap().to_owned();
+    let (started, release, worker) = hold_shared_operation(app.clone(), id.clone());
+    started.recv_timeout(Duration::from_secs(2)).unwrap();
+    let parallel = tokio::time::timeout(
+        Duration::from_secs(2),
+        call(
+            &data,
+            CLIENT,
+            "POST",
+            &format!("/v1/keys/{id}/encapsulate"),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(parallel.unwrap().0, StatusCode::OK);
+    let api = data.clone();
+    let path = format!("/v1/keys/{id}/disable");
+    let mut disabling =
+        tokio::spawn(async move { call(&api, CLIENT, "POST", &path, json!({})).await });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut disabling)
+            .await
+            .is_err()
+    );
+    assert!(!app.store.load("tenant", &id).unwrap().disabled);
+    release.send(()).unwrap();
+    worker.join().unwrap();
+    assert_eq!(disabling.await.unwrap().0, StatusCode::OK);
+    assert_eq!(
+        call(
+            &data,
+            CLIENT,
+            "POST",
+            &format!("/v1/keys/{id}/encapsulate"),
+            json!({})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reseal_drains_every_parallel_reader_before_clearing_keys() {
+    let (_dir, app, data, control) = fixture();
+    assert_eq!(unlock(&control, true).await.0, StatusCode::OK);
+    let id = create(&data).await["key_id"].as_str().unwrap().to_owned();
+    let (one, release_one, worker_one) = hold_shared_operation(app.clone(), id.clone());
+    let (two, release_two, worker_two) = hold_shared_operation(app.clone(), id.clone());
+    one.recv_timeout(Duration::from_secs(2)).unwrap();
+    two.recv_timeout(Duration::from_secs(2)).unwrap();
+    let sealing = tokio::spawn(async move { seal(&control).await });
+    wait_state(&app, "sealing").await;
+    assert!(!sealing.is_finished());
+    release_one.send(()).unwrap();
+    worker_one.join().unwrap();
+    assert!(!sealing.is_finished());
+    assert!(app.store.load("tenant", &id).is_ok());
+    release_two.send(()).unwrap();
+    worker_two.join().unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), sealing)
+            .await
+            .unwrap()
+            .unwrap()
+            .0,
+        StatusCode::OK
+    );
+    assert!(app.store.load("tenant", &id).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn parallel_worker_panic_faults_admission_then_drains_other_private_work() {
+    let (_dir, app, data, control) = fixture();
+    assert_eq!(unlock(&control, true).await.0, StatusCode::OK);
+    let id = create(&data).await["key_id"].as_str().unwrap().to_owned();
+    let (started, release, worker) = hold_shared_operation(app.clone(), id.clone());
+    started.recv_timeout(Duration::from_secs(2)).unwrap();
+    let a = app.clone();
+    let key_id = id.clone();
+    let fault = std::thread::spawn(move || {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = a
+                .operation_lock
+                .run(&a.store, Some(("tenant", &key_id)), false, || {
+                    let _record = a.store.load("tenant", &key_id).unwrap();
+                    panic!("injected parallel crypto fault");
+                });
+        }))
+        .is_err()
+    });
+    wait_state(&app, "faulted").await;
+    assert!(!fault.is_finished());
+    assert!(app.store.load("tenant", &id).is_ok());
+    assert_eq!(
+        call(&data, CLIENT, "GET", "/v1/profiles", json!({}))
+            .await
+            .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    release.send(()).unwrap();
+    worker.join().unwrap();
+    assert!(fault.join().unwrap());
+    assert!(app.store.load("tenant", &id).is_err());
+    assert_eq!(unlock(&control, false).await.0, StatusCode::CONFLICT);
+    assert_eq!(seal(&control).await.0, StatusCode::OK);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn simultaneous_parallel_panics_do_not_deadlock_fault_draining() {
+    let (_dir, app, data, control) = fixture();
+    assert_eq!(unlock(&control, true).await.0, StatusCode::OK);
+    let id = create(&data).await["key_id"].as_str().unwrap().to_owned();
+    let (started, started_rx) = mpsc::channel();
+    let (done, done_rx) = mpsc::channel();
+    let mut releases = Vec::new();
+    let mut workers = Vec::new();
+    for _ in 0..2 {
+        let a = app.clone();
+        let key_id = id.clone();
+        let started = started.clone();
+        let done = done.clone();
+        let (release, release_rx) = mpsc::channel();
+        releases.push(release);
+        workers.push(std::thread::spawn(move || {
+            let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = a
+                    .operation_lock
+                    .run(&a.store, Some(("tenant", &key_id)), false, || {
+                        let _record = a.store.load("tenant", &key_id).unwrap();
+                        started.send(()).unwrap();
+                        release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                        panic!("injected simultaneous worker fault");
+                    });
+            }))
+            .is_err();
+            done.send(failed).unwrap();
+        }));
+    }
+    for _ in 0..2 {
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+    for release in releases {
+        release.send(()).unwrap();
+    }
+    for _ in 0..2 {
+        assert!(done_rx.recv_timeout(Duration::from_secs(2)).unwrap());
+    }
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    assert_eq!(app.store.state(), "faulted");
+    assert!(app.store.load("tenant", &id).is_err());
 }

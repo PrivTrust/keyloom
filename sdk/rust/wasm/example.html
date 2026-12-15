@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><title>Keyloom WASM local hashing</title>
+  <h1>Keyloom WASM local hashing</h1>
+  <p>
+    Select a local document. This example makes no API request and has no
+    document-upload code.
+  </p>
+  <input type="file" id="document" />
+  <pre id="result">Loading WebAssembly…</pre>
+  <script type="module">
+    import init, { hashDocument } from "./pkg/keyloom_sdk.js";
+    await init();
+    // Public example metadata only. Real API operations require trusted pinned key metadata.
+    const profile = {
+      id: "document-signing-private-sha512",
+      revision: 1,
+      algorithm: "ml-dsa-87",
+      context: "example.documents.digest.v1",
+      data_policy: "digest-only",
+      key_custody: "service",
+      digest_algorithm: "sha-512",
+    };
+    const key = {
+      api_version: "v1",
+      key_id: "00112233445566778899aabbccddeeff",
+      profile_id: profile.id,
+      profile_revision: 1,
+      profile_configuration: profile,
+      algorithm: profile.algorithm,
+      context: profile.context,
+      data_policy: "digest-only",
+      key_custody: "service",
+      digest_algorithm: "sha-512",
+      signature_format: "pqc-digest-envelope-v1",
+    };
+    const result = document.querySelector("#result");
+    result.textContent = "Ready. Hashing runs locally in Rust/WebAssembly.";
+    document
+      .querySelector("#document")
+      .addEventListener("change", async (event) => {
+        const file = event.target.files[0];
+        if (!file) return;
+        try {
+          const digest = hashDocument(
+            JSON.stringify(key),
+            new Uint8Array(await file.arrayBuffer()),
+          );
+          result.textContent = Array.from(digest, (b) =>
+            b.toString(16).padStart(2, "0"),
+          ).join("");
+        } catch {
+          result.textContent = "Local hashing failed";
+        }
+      });
+  </script>
+</html>

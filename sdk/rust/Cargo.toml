@@ -1,0 +1,30 @@
+[package]
+name = "keyloom-sdk"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.93"
+license = "Elastic-2.0"
+description = "Privacy-aware native Rust client and WebAssembly cryptography for Keyloom v1"
+
+repository = "https://github.com/PrivTrust/keyloom"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
+base64 = "0.22"
+getrandom = "0.2"
+hkdf = "0.12"
+serde_json = "1"
+sha2 = "0.10"
+zeroize = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rustls = { version = "0.23", default-features = false }
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "rustls"] }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
+wasm-bindgen = "0.2.130"
+js-sys = "0.3.107"
