@@ -51,6 +51,40 @@ def key_id(value):
     return value
 
 
+PARAMETER_FIELDS = (
+    "kem",
+    "kdf",
+    "cipher",
+    "key_bytes",
+    "hkdf_salt_bytes",
+    "nonce_bytes",
+    "tag_bytes",
+    "execution",
+    "fresh_key_per_object_required",
+    "protocol_context_binding_required",
+)
+
+
+def parameters_match(left, right):
+    return (
+        isinstance(left, dict)
+        and isinstance(right, dict)
+        and all(
+            k in left
+            and k in right
+            and type(left[k]) is type(right[k])
+            and left[k] == right[k]
+            for k in PARAMETER_FIELDS
+        )
+    )
+
+
+def check_expected_aad(key, packet, expected_aad):
+    require(isinstance(expected_aad, (bytes, bytearray)) and len(expected_aad) <= 65535)
+    encryption_header(key, packet)
+    require(hmac.compare_digest(decode64(packet["aad"]), expected_aad))
+
+
 def validate_key(key, policy):
     try:
         require(key["api_version"] == "v1" and key["data_policy"] == policy)
@@ -100,10 +134,7 @@ def validate_key(key, policy):
                 fresh_key_per_object_required=True,
                 protocol_context_binding_required=True,
             )
-            require(
-                params == expected
-                and all(type(params[k]) is type(v) for k, v in expected.items())
-            )
+            require(parameters_match(params, expected))
         else:
             require(False)
         return p
@@ -231,7 +262,11 @@ def encrypt_local(key, exchange, plaintext, aad=b""):
 
     validate_key(key, "local-encryption")
     match_operation(key, exchange)
-    require(exchange.get("encryption_parameters") == key["encryption_parameters"])
+    require(
+        parameters_match(
+            exchange.get("encryption_parameters"), key["encryption_parameters"]
+        )
+    )
     require(len(plaintext) <= MAX_OBJECT_BYTES and len(aad) <= 65535)
     secret = decode64(exchange.get("shared_secret"), 32)
     packet = dict(
@@ -254,14 +289,19 @@ def encrypt_local(key, exchange, plaintext, aad=b""):
     return packet
 
 
-def decrypt_local(key, exchange, packet):
+def decrypt_local(key, exchange, packet, expected_aad):
     """No network I/O. Fails authentication if any bound metadata changes."""
     from cryptography.exceptions import InvalidTag
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+    check_expected_aad(key, packet, expected_aad)
     header = encryption_header(key, packet)
     match_operation(key, exchange)
-    require(exchange.get("encryption_parameters") == key["encryption_parameters"])
+    require(
+        parameters_match(
+            exchange.get("encryption_parameters"), key["encryption_parameters"]
+        )
+    )
     ciphertext = decode64(packet["ciphertext"])
     require(16 <= len(ciphertext) <= MAX_OBJECT_BYTES + 16)
     aes_key = derive_key(

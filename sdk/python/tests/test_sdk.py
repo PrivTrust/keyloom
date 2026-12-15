@@ -43,10 +43,13 @@ class SDKTests(unittest.TestCase):
             key, exchange, packet = c["key"], c["exchange"], c["packet"]
             self.assertEqual(encryption_header(key, packet).hex(), c["header_hex"])
             self.assertEqual(
-                decrypt_local(key, exchange, packet).hex(), c["plaintext_hex"]
+                decrypt_local(key, exchange, packet, decode64(packet["aad"])).hex(),
+                c["plaintext_hex"],
             )
             generated = encrypt_local(key, exchange, b"private", b"context")
-            self.assertEqual(decrypt_local(key, exchange, generated), b"private")
+            self.assertEqual(
+                decrypt_local(key, exchange, generated, b"context"), b"private"
+            )
             self.assertNotEqual(generated["salt"], packet["salt"])
             for field in ("salt", "nonce", "aad", "kem_ciphertext", "ciphertext"):
                 bad = copy.deepcopy(packet)
@@ -54,7 +57,7 @@ class SDKTests(unittest.TestCase):
                 b[0] ^= 1
                 bad[field] = base64.b64encode(b).decode()
                 with self.subTest(field=field), self.assertRaises(ProtocolError):
-                    decrypt_local(key, exchange, bad)
+                    decrypt_local(key, exchange, bad, decode64(packet["aad"]))
             for field, value in [
                 ("kdf", "hkdf-unknown"),
                 ("profile_revision", 99),
@@ -65,7 +68,7 @@ class SDKTests(unittest.TestCase):
                 bad = copy.deepcopy(packet)
                 bad[field] = value
                 with self.assertRaises(ProtocolError):
-                    decrypt_local(key, exchange, bad)
+                    decrypt_local(key, exchange, bad, decode64(packet["aad"]))
 
     def test_fail_closed_and_no_message_default(self):
         with self.assertRaises(ProtocolError):
@@ -180,7 +183,10 @@ class SDKTests(unittest.TestCase):
                         c.verify_document(cfg["sign" + n], doc, result["signature" + n])
                     )
                     self.assertEqual(
-                        c.decrypt_document(cfg["enc" + n], result["packet" + n]), doc
+                        c.decrypt_document(
+                            cfg["enc" + n], result["packet" + n], b"customer=private"
+                        ),
+                        doc,
                     )
 
 

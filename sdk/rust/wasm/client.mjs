@@ -2,6 +2,28 @@
 import * as wasm from "./pkg/keyloom_sdk.js";
 export { default as init } from "./pkg/keyloom_sdk.js";
 export { wasm };
+export const SERVICE_ERROR_CODES = [
+  "forbidden",
+  "invalid_request",
+  "key_disabled",
+  "not_found",
+  "operation_failed",
+  "overloaded",
+  "payload_too_large",
+  "randomness_unavailable",
+  "rate_limited",
+  "request_timeout",
+  "sealed",
+  "unauthorized",
+  "unavailable",
+];
+function callWasm(name, ...args) {
+  try {
+    return wasm[name](...args);
+  } catch {
+    throw new ProtocolError();
+  }
+}
 export class ProtocolError extends Error {
   constructor() {
     super("Invalid or unsupported Keyloom protocol data");
@@ -142,15 +164,7 @@ export class BrowserClient {
         if (response.status === 200) throw new ProtocolError();
       }
       if (response.status !== 200) {
-        const known = [
-          "sealed",
-          "operation_failed",
-          "invalid_request",
-          "unauthenticated",
-          "forbidden",
-          "not_found",
-          "rate_limited",
-        ];
+        const known = SERVICE_ERROR_CODES;
         throw new APIError(
           response.status,
           known.includes(value?.error) ? value.error : "http_error",
@@ -165,7 +179,10 @@ export class BrowserClient {
       return value;
     } catch (e) {
       if (e instanceof APIError || e instanceof ProtocolError) throw e;
-      throw new APIError(0, "transport_or_response_error");
+      throw new APIError(
+        0,
+        controller.signal.aborted ? "timeout" : "transport_error",
+      );
     } finally {
       clearTimeout(timer);
     }
@@ -236,20 +253,26 @@ export class BrowserClient {
     });
   }
   async signDocument(key, document) {
-    const digest = wasm.hashDocument(JSON.stringify(key), document);
+    const digest = callWasm("hashDocument", JSON.stringify(key), document);
     const signature = await this.signDigest(key.key_id, digest);
-    wasm.checkSignature(JSON.stringify(key), digest, JSON.stringify(signature));
+    callWasm(
+      "checkSignature",
+      JSON.stringify(key),
+      digest,
+      JSON.stringify(signature),
+    );
     return signature;
   }
   async verifyDocument(key, document, signature) {
-    const digest = wasm.hashDocument(JSON.stringify(key), document);
-    const sig = wasm.checkSignature(
+    const digest = callWasm("hashDocument", JSON.stringify(key), document);
+    const sig = callWasm(
+      "checkSignature",
       JSON.stringify(key),
       digest,
       JSON.stringify(signature),
     );
     const result = await this.verifyDigest(key.key_id, digest, sig);
-    wasm.checkOperation(JSON.stringify(key), JSON.stringify(result));
+    callWasm("checkOperation", JSON.stringify(key), JSON.stringify(result));
     need(
       result.signature_format === "pqc-digest-envelope-v1" &&
         typeof result.valid === "boolean",
@@ -257,11 +280,13 @@ export class BrowserClient {
     return result.valid;
   }
   async encryptDocument(key, document, aad = new Uint8Array()) {
-    wasm.validateKey(JSON.stringify(key), "local-encryption");
+    need(document instanceof Uint8Array && aad instanceof Uint8Array);
+    callWasm("validateKey", JSON.stringify(key), "local-encryption");
     need(document.length <= 16 * 1024 * 1024 && aad.length <= 65535);
     const exchange = await this.encapsulate(key.key_id);
     return JSON.parse(
-      wasm.encryptLocal(
+      callWasm(
+        "encryptLocal",
         JSON.stringify(key),
         JSON.stringify(exchange),
         document,
@@ -269,17 +294,24 @@ export class BrowserClient {
       ),
     );
   }
-  async decryptDocument(key, packet) {
-    wasm.encryptionHeader(JSON.stringify(key), JSON.stringify(packet));
+  async decryptDocument(key, packet, expectedAAD) {
+    callWasm(
+      "checkExpectedAAD",
+      JSON.stringify(key),
+      JSON.stringify(packet),
+      expectedAAD,
+    );
     need(key.key_custody === "service");
     const exchange = await this.decapsulate(
       key.key_id,
       decode64(packet.kem_ciphertext, 1568),
     );
-    return wasm.decryptLocal(
+    return callWasm(
+      "decryptLocal",
       JSON.stringify(key),
       JSON.stringify(exchange),
       JSON.stringify(packet),
+      expectedAAD,
     );
   }
 }

@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Privacy-aware Python client for the Keyloom v1 API"
 requires-python = ">=3.10"
 license = "Elastic-2.0"
-dependencies = ["cryptography>=46,<47"]
+dependencies = ["cryptography>=51.0.1"]
 
 [tool.setuptools.packages.find]
 include = ["keyloom*"]

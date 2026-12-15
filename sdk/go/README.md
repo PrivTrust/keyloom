@@ -30,3 +30,5 @@ func main() {
 ```
 
 Revision `0` selects the active revision once on create/rotate; pass an explicit nonzero revision to pin a deployment-approved definition. Responses use `keyloom.Object` maps for additive API metadata; high-level helpers perform runtime crypto-policy checks. `APIError` carries `Status` and sanitized `Code`; `ErrProtocol` rejects unsupported/mismatched data. Omit `UnixSocket` for HTTPS. See the [shared guide](../README.md) for encryption/custody and provisional-format restrictions. Treat metadata maps as immutable while sharing between goroutines. No module tag has been published yet; the replace directive deliberately uses this checkout.
+
+Call `client.Close()` to release idle connections. `APIError` preserves `context.Canceled` / `context.DeadlineExceeded` through `errors.Is`. Authentication failures return `ErrAuthentication`, which wraps `ErrProtocol`; entropy-acquisition failures use `ErrRandomness`. `DecryptDocument` and `DecryptLocal` require an explicit `expectedAAD []byte` argument from trusted application context (nil acknowledges empty context).

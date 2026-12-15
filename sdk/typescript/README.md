@@ -16,3 +16,5 @@ console.log(await client.verifyDocument(key, Buffer.from('document remains local
 ```
 
 Use your configured customer socket. Omit `unixSocket` for an HTTPS gateway; custom CA certificates can be supplied through `ca`. `APIError` carries `status` and sanitized `code`. `ProtocolError` rejects malformed/unsupported inputs or metadata. Responses have TypeScript interfaces, with runtime crypto-policy checks in the document helpers. See the [shared guide](../README.md) for local encryption, opt-in raw messages, custody and provisional-format review requirements. Do not mutate shared key/packet objects during asynchronous operations.
+
+Call `client.close()` after use to release pooled connections. Timeout values must be finite, positive and at most 2,147,483,647 ms. `decryptDocument` and `decryptLocal` require an explicit expected AAD byte array from trusted application context. Both the wire decoder and local encryption helpers support the documented 16 MiB object bound.

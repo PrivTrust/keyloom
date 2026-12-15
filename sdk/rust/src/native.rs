@@ -1,6 +1,62 @@
 use super::*;
 use reqwest::{blocking::Client as HttpClient, Method, Url};
 use std::{io::Read, path::PathBuf, time::Duration};
+fn transport_error(error: &reqwest::Error) -> Error {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    let mut tls = false;
+    while let Some(cause) = source {
+        if cause.downcast_ref::<rustls::Error>().is_some() {
+            tls = true;
+            break;
+        }
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            if let Some(inner) = io.get_ref() {
+                source = Some(inner);
+                continue;
+            }
+        }
+        source = cause.source();
+    }
+    Error::Api {
+        status: 0,
+        code: if error.is_timeout() {
+            "timeout"
+        } else if tls {
+            "tls_failed"
+        } else if error.is_connect() {
+            "connect_failed"
+        } else {
+            "transport_error"
+        }
+        .into(),
+    }
+}
+fn response_io_error(error: std::io::Error) -> Error {
+    if let Some(inner) = error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<reqwest::Error>())
+    {
+        return transport_error(inner);
+    }
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&error);
+    while let Some(cause) = source {
+        if let Some(e) = cause.downcast_ref::<reqwest::Error>() {
+            return transport_error(e);
+        }
+        source = cause.source();
+    }
+    Error::Api {
+        status: 0,
+        code: if error.kind() == std::io::ErrorKind::TimedOut
+            || error.kind() == std::io::ErrorKind::WouldBlock
+        {
+            "timeout"
+        } else {
+            "transport_error"
+        }
+        .into(),
+    }
+}
 #[derive(Clone)]
 pub struct Options {
     pub unix_socket: Option<PathBuf>,
@@ -80,33 +136,20 @@ impl Client {
             need(serde_json::to_vec(&b).map_err(|_| Error::Protocol)?.len() <= 100000)?;
             r = r.json(&b)
         };
-        let response = r.send().map_err(|_| Error::Api {
-            status: 0,
-            code: "transport_or_response_error".into(),
-        })?;
+        let response = r.send().map_err(|e| transport_error(&e))?;
         let status = response.status().as_u16();
         let mut raw = Vec::new();
         response
             .take(1048577)
             .read_to_end(&mut raw)
-            .map_err(|_| Error::Protocol)?;
+            .map_err(response_io_error)?;
         need(raw.len() <= 1048576)?;
         let value = serde_json::from_slice::<Value>(&raw);
         if status != 200 {
             let mut code = "http_error";
             if let Ok(v) = &value {
                 let c = s(v, "error");
-                if [
-                    "sealed",
-                    "operation_failed",
-                    "invalid_request",
-                    "unauthenticated",
-                    "forbidden",
-                    "not_found",
-                    "rate_limited",
-                ]
-                .contains(&c)
-                {
+                if SERVICE_ERROR_CODES.contains(&c) {
                     code = c
                 }
             };
@@ -260,8 +303,13 @@ impl Client {
         need(document.len() <= MAX_OBJECT_BYTES && aad.len() <= 65535)?;
         encrypt_local(key, &self.encapsulate(s(key, "key_id"))?, document, aad)
     }
-    pub fn decrypt_document(&self, key: &Value, packet: &Value) -> Result<Zeroizing<Vec<u8>>> {
-        encryption_header(key, packet)?;
+    pub fn decrypt_document(
+        &self,
+        key: &Value,
+        packet: &Value,
+        expected_aad: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        check_expected_aad(key, packet, expected_aad)?;
         need(s(key, "key_custody") == "service")?;
         decrypt_local(
             key,
@@ -270,6 +318,7 @@ impl Client {
                 &decode64(s(packet, "kem_ciphertext"), Some(1568))?,
             )?,
             packet,
+            expected_aad,
         )
     }
 }

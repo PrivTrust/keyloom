@@ -47,7 +47,7 @@ export async function encryptFile(apiURL, customerToken, pinnedEncryptionKey, fi
 }
 ```
 
-The local encryption packet retains the existing [provisional protocol/review gate](../../protocol.md); WebAssembly does not change its custody or qualification limits. Server encapsulation knows the shared secret. The generated module also exposes `validateKey`, `hashDocument`, `signingInput`, `checkSignature`, `checkOperation`, `deriveKey`, `encryptionHeader`, `encryptLocal` and `decryptLocal` directly. Metadata/envelopes are JSON strings; document/digest/secret inputs and binary outputs are `Uint8Array`. Signature checking reconstructs the statement; cryptographic verification is performed by the service when using `verifyDocument`.
+The local encryption packet retains the existing [provisional protocol/review gate](../../protocol.md); WebAssembly does not change its custody or qualification limits. Server encapsulation knows the shared secret. The generated module also exposes `validateKey`, `hashDocument`, `signingInput`, `checkSignature`, `checkOperation`, `deriveKey`, `encryptionHeader`, `encryptLocal` `checkExpectedAAD` and `decryptLocal` directly. Metadata/envelopes are JSON strings; document/digest/secret inputs and binary outputs are `Uint8Array`. Signature checking reconstructs the statement; cryptographic verification is performed by the service when using `verifyDocument`.
 
 Browser requests require a customer-controlled **HTTPS gateway** in front of the service's Unix socket. Configure explicit allowed origins, `Authorization`/`Content-Type`, and GET/POST/DELETE/OPTIONS handling. No gateway/CORS server is implemented by this SDK. Fetch uses bearer authorization with cookies omitted, refuses redirects, bounds JSON responses, and enforces an abort deadline. HTTP-over-TCP is available only through an explicit development opt-in. A timeout does not prove that a mutation failed; do not automatically retry it. Raw message signing/verification requires `allowMessageSigning: true`; document helpers keep plaintext local.
 
@@ -72,3 +72,9 @@ npm run test:browser --prefix sdk/rust/wasm
 ```
 
 The Node tests execute the generated WASM and golden vectors, check tamper rejection, and exercise the Fetch adapter against an HTTP test fixture. The Playwright test runs the actual module in Chromium, checks both digest/KDF/encryption choices and browser randomness, and hashes a selected file without an upload. `KEYLOOM_CHROMIUM_EXECUTABLE` may point to an existing test Chromium executable. A separate CI job builds WASM and runs both suites. Native SDK tests continue independently.
+
+## Checked input and error boundary
+
+All binary WASM inputs must be `Uint8Array`; Node `Buffer` also satisfies this type. `ArrayBuffer`, strings, other typed arrays and missing inputs are rejected with a JavaScript `Error`, rather than coerced into empty or zero bytes. Use `new Uint8Array(await file.arrayBuffer())` or `TextEncoder`. Browser-client document helpers normalize WASM failures to `ProtocolError`. Decryption requires an explicit expected AAD byte array before any decapsulation request.
+
+The library dependency permits compatible wasm-bindgen updates. This repository’s lockfile and CLI guard pin its reproducible build to 0.2.130; downstream WASM applications must match their CLI to their own resolved lockfile.

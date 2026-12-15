@@ -34,10 +34,12 @@ assert client.verify_document(key, Path("document.pdf").read_bytes(), signature)
 encryption_key = client.create_key("encryption-sha512", profile_revision=1)
 packet = client.encrypt_document(encryption_key, b"customer plaintext", aad=b"invoice:123")
 # Persist packet and pinned encryption_key locally. Neither is uploaded by this helper.
-assert client.decrypt_document(encryption_key, packet) == b"customer plaintext"
+assert client.decrypt_document(encryption_key, packet, expected_aad=b"invoice:123") == b"customer plaintext"
 ```
 
 The last two calls use the provisional application encryption format described in [protocol.md](protocol.md). It is implemented for interoperability testing and integration development; **independent cryptographic/protocol review remains required before production use**. It is not HPKE, CMS, or a certification claim. No streaming/chunked or crash-safe file-writing API is included. One object is bounded to 16 MiB plaintext; application AAD is bounded to 65,535 bytes and stored in clear in the local packet.
+
+Decryption requires trusted expected AAD, even when empty. For example, pass the requested record ID/version rather than reading expected context from the packet. This pre-release function-signature change leaves packet bytes and API `/v1` unchanged.
 
 ## Privacy, policy and errors
 
@@ -46,7 +48,7 @@ The last two calls use the provisional application encryption format described i
 - `sign_message` / `verify_message` (camelCase / PascalCase in other languages) transmit original purpose-bound message bytes. They are disabled unless `allow_message_signing` / `allowMessageSigning` / `AllowMessageSigning` is explicitly enabled. They are separate from the default document helpers. Raw digest methods accept a precomputed digest, leaving policy/size enforcement to the service.
 - Managed-key encryption uses server encapsulation; the service knows the shared secret and can recover derived AES keys if it has the packet. Keeping plaintext local is **not** cryptographic secrecy from the key service. Customer-held public-key registration is supported, but SDKs do not bundle local ML-KEM key generation/decapsulation. A customer-selected provider can supply KEM secrets to local primitives with matching metadata; provider assurance is outside these packages.
 - HTTPS validates certificates using the runtime trust store. Unix sockets rely on local filesystem/access controls; use only the customer socket. HTTP over TCP requires an explicit development-only opt-in. Clients do not follow redirects, have request timeouts and bounded JSON responses (1 MiB), and implement no application retry loop. Timeout does not prove an operation failed; creation/rotation/signing may have completed. Transport libraries' internal connection recovery is not an application idempotency guarantee.
-- API errors expose a status and sanitized code (`sealed` remains distinguishable). They do not reflect response bodies, bearer credentials or provider exceptions. No SDK logging/telemetry is installed. Applications must also avoid logging returned shared secrets or confidential digests. Managed runtimes and JSON/base64 strings cannot promise complete memory erasure; Rust/Node/Go/Java cleanup covers only selected owned buffers.
+- API errors expose a status and sanitized code (`sealed` remains distinguishable); service codes follow the shared error contract. Native transports distinguish timeout/cancellation/connect/TLS failures where available. They do not reflect response bodies, bearer credentials or provider exceptions. No SDK logging/telemetry is installed. Applications must also avoid logging returned shared secrets or confidential digests. Managed runtimes and JSON/base64 strings cannot promise complete memory erasure; Rust/Node/Go/Java cleanup covers only selected owned buffers.
 - Unknown crypto choices, inconsistent pinned metadata and legacy KEM-only profiles without explicit encryption parameters fail closed in document helpers. Ordinary unrelated response metadata may be added in API v1. Applications must bound untrusted packet JSON before parsing; the object bound is not a streaming JSON parser limit.
 
 ## Build and validation

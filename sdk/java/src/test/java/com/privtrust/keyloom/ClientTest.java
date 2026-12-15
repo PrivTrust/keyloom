@@ -54,26 +54,36 @@ public class ClientTest {
           exchange = c.getAsJsonObject("exchange"),
           packet = c.getAsJsonObject("packet");
       assertArrayEquals(hex(s(c, "header_hex")), Client.encryptionHeader(key, packet));
-      assertArrayEquals(hex(s(c, "plaintext_hex")), Client.decryptLocal(key, exchange, packet));
+      assertArrayEquals(
+          hex(s(c, "plaintext_hex")),
+          Client.decryptLocal(key, exchange, packet, Client.decode64(s(packet, "aad"), -1)));
       JsonObject generated =
           Client.encryptLocal(key, exchange, "private".getBytes(), "context".getBytes());
-      assertArrayEquals("private".getBytes(), Client.decryptLocal(key, exchange, generated));
+      assertArrayEquals(
+          "private".getBytes(),
+          Client.decryptLocal(key, exchange, generated, "context".getBytes()));
       assertNotEquals(s(packet, "salt"), s(generated, "salt"));
       for (String field : List.of("salt", "nonce", "aad", "kem_ciphertext", "ciphertext")) {
         JsonObject bad = packet.deepCopy();
         byte[] raw = Client.decode64(s(bad, field), -1);
         raw[0] ^= 1;
         bad.addProperty(field, Base64.getEncoder().encodeToString(raw));
-        assertThrows(Client.ProtocolException.class, () -> Client.decryptLocal(key, exchange, bad));
+        assertThrows(
+            Client.ProtocolException.class,
+            () -> Client.decryptLocal(key, exchange, bad, Client.decode64(s(packet, "aad"), -1)));
       }
       for (String field : List.of("kdf", "format", "extra", "key_id")) {
         JsonObject bad = packet.deepCopy();
         bad.addProperty(field, "unknown");
-        assertThrows(Client.ProtocolException.class, () -> Client.decryptLocal(key, exchange, bad));
+        assertThrows(
+            Client.ProtocolException.class,
+            () -> Client.decryptLocal(key, exchange, bad, Client.decode64(s(packet, "aad"), -1)));
       }
       JsonObject bad = packet.deepCopy();
       bad.addProperty("profile_revision", 99);
-      assertThrows(Client.ProtocolException.class, () -> Client.decryptLocal(key, exchange, bad));
+      assertThrows(
+          Client.ProtocolException.class,
+          () -> Client.decryptLocal(key, exchange, bad, Client.decode64(s(packet, "aad"), -1)));
     }
   }
 
@@ -195,7 +205,9 @@ public class ClientTest {
             assertArrayEquals(
                 doc,
                 c.decryptDocument(
-                    cfg.getAsJsonObject("enc" + n), result.getAsJsonObject("packet" + n)));
+                    cfg.getAsJsonObject("enc" + n),
+                    result.getAsJsonObject("packet" + n),
+                    "customer=private".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
           }
         }
       }

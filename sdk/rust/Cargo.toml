@@ -21,8 +21,10 @@ sha2 = "0.10"
 zeroize = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rustls = { version = "0.23", default-features = false }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "rustls"] }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 getrandom = { version = "0.2", features = ["js"] }
-wasm-bindgen = "=0.2.130"
+wasm-bindgen = "0.2.130"
+js-sys = "0.3.107"

@@ -2,6 +2,10 @@
 
 import http.client
 import json
+import math
+import queue
+import threading
+import time
 import socket
 import ssl
 from urllib.parse import urlsplit
@@ -17,8 +21,27 @@ from .crypto import (
     match_operation,
     encrypt_local,
     decrypt_local,
-    encryption_header,
     MAX_OBJECT_BYTES,
+    check_expected_aad,
+)
+
+
+SERVICE_ERROR_CODES = frozenset(
+    [
+        "forbidden",
+        "invalid_request",
+        "key_disabled",
+        "not_found",
+        "operation_failed",
+        "overloaded",
+        "payload_too_large",
+        "randomness_unavailable",
+        "rate_limited",
+        "request_timeout",
+        "sealed",
+        "unauthorized",
+        "unavailable",
+    ]
 )
 
 
@@ -72,74 +95,185 @@ class Client:
             and 0 < len(token) <= 4096
             and all(33 <= ord(c) <= 126 for c in token)
         )
-        require(timeout > 0 and (unix_socket is None or unix_socket.startswith("/")))
+        require(
+            math.isfinite(timeout)
+            and timeout > 0
+            and (unix_socket is None or unix_socket.startswith("/"))
+        )
         self._url, self._token, self._unix = u, token, unix_socket
-        self._timeout, self._context = timeout, tls_context
+        self._timeout, self._context = (
+            timeout,
+            tls_context or ssl.create_default_context(),
+        )
+        self._capacity = threading.BoundedSemaphore(1)
+        self._pool_lock = threading.Lock()
+        self._connection, self._idle_since, self._active = None, 0, None
+        self._closed = threading.Event()
         self._message = allow_message_signing
 
     def __repr__(self):
         return "<keyloom.Client>"
 
-    def _request(self, method, path, body=None):
+    def close(self):
+        """Close idle/active sockets without retaining credentials in diagnostics."""
+        self._closed.set()
+        with self._pool_lock:
+            if self._connection:
+                self._connection.close()
+                self._connection = None
+            active = self._active
+        if active:
+            self._abort(*active)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    @staticmethod
+    def _abort(cancel, sockets):
+        cancel.set()
+        for sock in list(sockets):
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            sock.close()
+
+    def _make_connection(self, remaining):
         u = self._url
         if self._unix:
-            conn = _UnixConnection(self._unix, self._timeout)
-        elif u.scheme == "https":
-            conn = http.client.HTTPSConnection(
-                u.hostname,
-                u.port,
-                timeout=self._timeout,
-                context=self._context or ssl.create_default_context(),
+            return _UnixConnection(self._unix, remaining)
+        if u.scheme == "https":
+            return http.client.HTTPSConnection(
+                u.hostname, u.port, timeout=remaining, context=self._context
             )
-        else:
-            conn = http.client.HTTPConnection(u.hostname, u.port, timeout=self._timeout)
-        try:
-            payload = (
-                None
-                if body is None
-                else json.dumps(body, separators=(",", ":")).encode()
-            )
-            require(payload is None or len(payload) <= 100000)
-            conn.request(
-                method,
-                u.path.rstrip("/") + "/v1" + path,
-                body=payload,
-                headers={
-                    "Authorization": "Bearer " + self._token,
-                    "Content-Type": "application/json",
-                    "Accept": "application/json",
-                    "Connection": "close",
-                },
-            )
-            response = conn.getresponse()
-            raw = response.read(1048577)
-            require(len(raw) <= 1048576)
-            if response.status != 200:
-                code = "http_error"
+        return http.client.HTTPConnection(u.hostname, u.port, timeout=remaining)
+
+    def _request(self, method, path, body=None):
+        deadline = time.monotonic() + self._timeout
+        if self._closed.is_set():
+            raise APIError(0, "canceled")
+        payload = (
+            None if body is None else json.dumps(body, separators=(",", ":")).encode()
+        )
+        require(payload is None or len(payload) <= 100000)
+        if not self._capacity.acquire(timeout=max(0, deadline - time.monotonic())):
+            raise APIError(0, "timeout")
+        cancel, sockets = threading.Event(), []
+        result = queue.Queue(maxsize=1)
+        with self._pool_lock:
+            conn = self._connection
+            self._connection = None
+            if conn and time.monotonic() - self._idle_since > 30:
+                conn.close()
+                conn = None
+            self._active = (cancel, sockets)
+
+        def exchange():
+            nonlocal conn
+            success = False
+            phase = "connect"
+            try:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or cancel.is_set() or self._closed.is_set():
+                    raise APIError(
+                        0, "timeout" if not self._closed.is_set() else "canceled"
+                    )
+                if conn is None:
+                    conn = self._make_connection(remaining)
+                if conn.sock is None:
+                    conn.connect()
+                sockets.append(conn.sock)
+                # DNS/connect may finish after cancellation; never send a late request.
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or cancel.is_set() or self._closed.is_set():
+                    raise APIError(
+                        0, "timeout" if not self._closed.is_set() else "canceled"
+                    )
+                conn.sock.settimeout(remaining)
+                phase = "io"
+                conn.request(
+                    method,
+                    self._url.path.rstrip("/") + "/v1" + path,
+                    body=payload,
+                    headers={
+                        "Authorization": "Bearer " + self._token,
+                        "Content-Type": "application/json",
+                        "Accept": "application/json",
+                    },
+                )
+                response = conn.getresponse()
+                raw = response.read(1048577)
+                require(len(raw) <= 1048576)
+                if response.length is not None and response.length > 0:
+                    raise http.client.IncompleteRead(raw, response.length)
+                if response.status != 200:
+                    code = "http_error"
+                    try:
+                        candidate = json.loads(raw).get("error")
+                        if candidate in SERVICE_ERROR_CODES:
+                            code = candidate
+                    except (ValueError, AttributeError, TypeError):
+                        pass
+                    raise APIError(response.status, code)
                 try:
-                    candidate = json.loads(raw).get("error")
-                    if candidate in (
-                        "sealed",
-                        "operation_failed",
-                        "invalid_request",
-                        "unauthenticated",
-                        "forbidden",
-                        "not_found",
-                        "rate_limited",
-                    ):
-                        code = candidate
-                except (ValueError, AttributeError, TypeError):
-                    pass
-                raise APIError(response.status, code)
-            value = json.loads(raw)
-            require(isinstance(value, dict) and value.get("api_version") == "v1")
+                    value = json.loads(raw)
+                except (ValueError, UnicodeError):
+                    raise ProtocolError("invalid response JSON") from None
+                require(isinstance(value, dict) and value.get("api_version") == "v1")
+                success = True
+                result.put((value, None, conn))
+            except (APIError, ProtocolError) as exc:
+                result.put((None, exc, None))
+            except Exception as exc:
+                code = (
+                    "canceled"
+                    if self._closed.is_set()
+                    else "timeout"
+                    if cancel.is_set() or isinstance(exc, TimeoutError)
+                    else "tls_failed"
+                    if isinstance(exc, ssl.SSLError)
+                    else "connect_failed"
+                    if phase == "connect"
+                    else "transport_error"
+                )
+                result.put((None, APIError(0, code), None))
+            finally:
+                if conn and (not success or cancel.is_set() or self._closed.is_set()):
+                    conn.close()
+                with self._pool_lock:
+                    if self._active and self._active[0] is cancel:
+                        self._active = None
+                self._capacity.release()
+
+        threading.Thread(target=exchange, daemon=True, name="keyloom-request").start()
+        try:
+            value, error, reusable = result.get(
+                timeout=max(0, deadline - time.monotonic())
+            )
+            if time.monotonic() >= deadline:
+                raise queue.Empty()
+            if error:
+                raise error
+            if reusable and reusable.sock is not None:
+                with self._pool_lock:
+                    if not self._closed.is_set() and not cancel.is_set():
+                        if self._connection:
+                            self._connection.close()
+                        self._connection, self._idle_since = reusable, time.monotonic()
+                    else:
+                        reusable.close()
             return value
-        except (APIError, ProtocolError):
+        except queue.Empty:
+            self._abort(cancel, sockets)
+            raise APIError(
+                0, "canceled" if self._closed.is_set() else "timeout"
+            ) from None
+        except BaseException:
+            self._abort(cancel, sockets)
             raise
-        except Exception:
-            raise APIError(0, "transport_or_response_error") from None
-        finally:
-            conn.close()
 
     def profiles(self):
         return self._request("GET", "/profiles")
@@ -248,12 +382,10 @@ class Client:
         require(len(document) <= MAX_OBJECT_BYTES and len(aad) <= 65535)
         return encrypt_local(key, self.encapsulate(key["key_id"]), document, aad)
 
-    def decrypt_document(self, key, packet):
-        encryption_header(
-            key, packet
-        )  # Reject wrong key/profile/format before any request.
+    def decrypt_document(self, key, packet, expected_aad):
+        check_expected_aad(key, packet, expected_aad)
         require(key["key_custody"] == "service")
         exchange = self.decapsulate(
             key["key_id"], decode64(packet["kem_ciphertext"], 1568)
         )
-        return decrypt_local(key, exchange, packet)
+        return decrypt_local(key, exchange, packet, expected_aad)

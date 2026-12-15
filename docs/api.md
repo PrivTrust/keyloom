@@ -61,3 +61,5 @@ The optional profile `encryption_suite` selects typed `kdf` (`hkdf-sha384` or `h
 ## Sealed service state
 
 All customer routes are unavailable on startup/restart and return `503` / `error: sealed` after authentication, before body extraction. This also applies to public-key retrieval, verification, and profile discovery. Only an operator can unseal through the separate local control socket; those routes are intentionally not mounted on this API router or included in the customer OpenAPI. Queued operations recheck state, reseal drains private work, and controlled worker faults require restart. See sealing.md and operator-openapi.json. Customer SDKs must report the sealed condition; they must never receive or automatically submit the global storage wrapping key/operator credential.
+
+The error-code enum in `openapi.json` is checked against the shared SDK fixture. HTTP 408 retains `request_timeout`. Encryption descriptor fields used by the current protocol are mandatory and validated; additive informational descriptor fields do not change a pinned key’s algorithms or packet encoding.

@@ -46,6 +46,44 @@ public final class Client {
     }
   }
 
+  public static final Set<String> SERVICE_ERROR_CODES =
+      Set.of(
+          "forbidden",
+          "invalid_request",
+          "key_disabled",
+          "not_found",
+          "operation_failed",
+          "overloaded",
+          "payload_too_large",
+          "randomness_unavailable",
+          "rate_limited",
+          "request_timeout",
+          "sealed",
+          "unauthorized",
+          "unavailable");
+
+  static ApiException transportError(Exception error) {
+    Throwable cause = error;
+    boolean tls = false, timeout = false, connect = false;
+    while (cause != null) {
+      if (cause instanceof javax.net.ssl.SSLException) tls = true;
+      if (cause instanceof java.net.http.HttpTimeoutException
+          || cause instanceof TimeoutException
+          || cause instanceof java.net.SocketTimeoutException) timeout = true;
+      if (cause instanceof java.net.ConnectException
+          || cause instanceof java.nio.channels.UnresolvedAddressException
+          || cause instanceof java.net.UnknownHostException) connect = true;
+      cause = cause.getCause();
+    }
+    return new ApiException(
+        0,
+        error instanceof InterruptedException
+            ? "canceled"
+            : tls
+                ? "tls_failed"
+                : timeout ? "timeout" : connect ? "connect_failed" : "transport_error");
+  }
+
   private final URI base;
   private final String token;
   private final Options options;
@@ -165,6 +203,35 @@ public final class Client {
     }
   }
 
+  static final List<String> PARAMETER_FIELDS =
+      List.of(
+          "kem",
+          "kdf",
+          "cipher",
+          "key_bytes",
+          "hkdf_salt_bytes",
+          "nonce_bytes",
+          "tag_bytes",
+          "execution",
+          "fresh_key_per_object_required",
+          "protocol_context_binding_required");
+
+  static boolean parametersMatch(JsonElement a, JsonElement b) {
+    if (a == null || b == null || !a.isJsonObject() || !b.isJsonObject()) return false;
+    for (String k : PARAMETER_FIELDS) {
+      if (!a.getAsJsonObject().has(k)
+          || !b.getAsJsonObject().has(k)
+          || !a.getAsJsonObject().get(k).equals(b.getAsJsonObject().get(k))) return false;
+    }
+    return true;
+  }
+
+  public static void checkExpectedAAD(JsonObject key, JsonObject packet, byte[] expectedAAD) {
+    need(expectedAAD != null && expectedAAD.length <= 65535);
+    encryptionHeader(key, packet);
+    need(MessageDigest.isEqual(decode64(str(packet, "aad"), -1), expectedAAD));
+  }
+
   public static JsonObject validateKey(JsonObject key, String policy) {
     need(
         str(key, "api_version").equals("v1")
@@ -205,7 +272,7 @@ public final class Client {
                   "{\"kem\":\"ml-kem-1024\",\"cipher\":\"aes-256-gcm\",\"key_bytes\":32,\"hkdf_salt_bytes\":32,\"nonce_bytes\":12,\"tag_bytes\":16,\"execution\":\"customer-side\",\"fresh_key_per_object_required\":true,\"protocol_context_binding_required\":true}")
               .getAsJsonObject();
       expected.addProperty("kdf", str(s, "kdf"));
-      need(expected.equals(key.get("encryption_parameters")));
+      need(parametersMatch(expected, key.get("encryption_parameters")));
     } else throw new ProtocolException();
     return p;
   }
@@ -325,7 +392,7 @@ public final class Client {
       JsonObject key, JsonObject exchange, JsonObject packet, byte[] data, boolean encrypt) {
     byte[] header = encryptionHeader(key, packet);
     matchOperation(key, exchange);
-    need(Objects.equals(key.get("encryption_parameters"), exchange.get("encryption_parameters")));
+    need(parametersMatch(key.get("encryption_parameters"), exchange.get("encryption_parameters")));
     byte[] aesKey =
         deriveKey(
             str(packet, "kdf"),
@@ -367,7 +434,9 @@ public final class Client {
     return packet;
   }
 
-  public static byte[] decryptLocal(JsonObject key, JsonObject exchange, JsonObject packet) {
+  public static byte[] decryptLocal(
+      JsonObject key, JsonObject exchange, JsonObject packet, byte[] expectedAAD) {
+    checkExpectedAAD(key, packet, expectedAAD);
     byte[] ciphertext = decode64(str(packet, "ciphertext"), -1);
     need(ciphertext.length >= 16 && ciphertext.length <= MAX_OBJECT_BYTES + 16);
     return cryptLocal(key, exchange, packet, ciphertext, false);
@@ -457,7 +526,8 @@ public final class Client {
         worker.shutdownNow();
       }
     } catch (Exception e) {
-      throw new ApiException(0, "transport_or_response_error");
+      if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+      throw transportError(e);
     }
   }
 
@@ -536,7 +606,7 @@ public final class Client {
         reply = new Reply(res.statusCode(), res.body());
       } catch (Exception e) {
         if (e instanceof InterruptedException) Thread.currentThread().interrupt();
-        throw new ApiException(0, "transport_or_response_error");
+        throw transportError(e);
       } finally {
         if (future != null && !future.isDone()) future.cancel(true);
       }
@@ -551,15 +621,7 @@ public final class Client {
     }
     if (reply.status() != 200) {
       String code = str(value, "error");
-      if (!List.of(
-              "sealed",
-              "operation_failed",
-              "invalid_request",
-              "unauthenticated",
-              "forbidden",
-              "not_found",
-              "rate_limited")
-          .contains(code)) code = "http_error";
+      if (!SERVICE_ERROR_CODES.contains(code)) code = "http_error";
       throw new ApiException(reply.status(), code);
     }
     need(str(value, "api_version").equals("v1"));
@@ -679,12 +741,13 @@ public final class Client {
     return encryptLocal(key, encapsulate(str(key, "key_id")), document, aad);
   }
 
-  public byte[] decryptDocument(JsonObject key, JsonObject packet) {
-    encryptionHeader(key, packet);
+  public byte[] decryptDocument(JsonObject key, JsonObject packet, byte[] expectedAAD) {
+    checkExpectedAAD(key, packet, expectedAAD);
     need(str(key, "key_custody").equals("service"));
     return decryptLocal(
         key,
         decapsulate(str(key, "key_id"), decode64(str(packet, "kem_ciphertext"), 1568)),
-        packet);
+        packet,
+        expectedAAD);
   }
 }

@@ -26,4 +26,6 @@ This client is blocking: use outside an async runtime or in a blocking worker. R
 
 ## WebAssembly and browsers
 
-The same Rust local crypto helpers now compile to WebAssembly, with JavaScript/TypeScript bindings and a browser Fetch adapter. See [build instructions, browser example and tests](wasm/README.md). The native blocking client remains available unchanged.
+The same Rust local crypto helpers now compile to WebAssembly, with JavaScript/TypeScript bindings and a browser Fetch adapter. See [build instructions, browser example and tests](wasm/README.md). The native blocking client remains available, with the same explicit expected-AAD contract as the other SDKs.
+
+`decrypt_document` and `decrypt_local` require `expected_aad: &[u8]` from trusted application context. An explicit `b""` acknowledges no application record binding. Transport errors retain sanitized timeout/connect/TLS categories; interrupted response bodies are not classified as malformed cryptographic data.

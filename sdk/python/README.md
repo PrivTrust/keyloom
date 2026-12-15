@@ -17,3 +17,5 @@ assert client.verify_document(key, b"document remains local", signature)
 ```
 
 Use the configured customer socket path. For a TLS gateway, omit `unix_socket` and use its HTTPS URL. `APIError` has `status` and sanitized `code`; `ProtocolError` means unsupported or inconsistent protocol data. Responses/key metadata are Python dictionaries. See the [shared guide](../README.md) for encryption examples, explicit message-signing opt-in, custody, provisional-format limits and testing. API clients are stateless per request; caller-owned metadata must not be mutated while shared between threads.
+
+Use `with Client(...) as client:` or call `client.close()` to release pooled sockets. `timeout` is an overall request deadline covering queueing, headers and body. Decryption requires `expected_aad` from trusted application context. Python cryptography 51.0.1+ is required; CI audits dependencies.

@@ -4,6 +4,8 @@ WORKDIR /work
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY config ./config
+COPY docs/openapi.json ./docs/openapi.json
+COPY tests ./tests
 RUN cargo build --locked --features operator-cli
 COPY sdk ./sdk
 RUN python3 -m venv /venv && /venv/bin/pip install ./sdk/python

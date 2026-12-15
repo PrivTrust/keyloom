@@ -55,13 +55,11 @@ const root = resolve(__dirname, "..");
       document.querySelector("#result").textContent.startsWith("Ready."),
     );
     const doc = Buffer.from("PRIVATE-WASM-BROWSER-DOCUMENT\0\xff");
-    await page
-      .locator("#document")
-      .setInputFiles({
-        name: "private.txt",
-        mimeType: "application/octet-stream",
-        buffer: doc,
-      });
+    await page.locator("#document").setInputFiles({
+      name: "private.txt",
+      mimeType: "application/octet-stream",
+      buffer: doc,
+    });
     await page.waitForFunction(() =>
       /^[a-f0-9]{128}$/.test(document.querySelector("#result").textContent),
     );
@@ -107,8 +105,14 @@ const root = resolve(__dirname, "..");
         const k = JSON.stringify(c.key),
           e = JSON.stringify(c.exchange);
         if (
-          hex(wasm.decryptLocal(k, e, JSON.stringify(c.packet))) !==
-          c.plaintext_hex
+          hex(
+            wasm.decryptLocal(
+              k,
+              e,
+              JSON.stringify(c.packet),
+              Uint8Array.from(atob(c.packet.aad), (v) => v.charCodeAt(0)),
+            ),
+          ) !== c.plaintext_hex
         )
           throw new Error("AES vector");
         const packet = wasm.encryptLocal(
@@ -118,8 +122,9 @@ const root = resolve(__dirname, "..");
           new Uint8Array(),
         );
         if (
-          new TextDecoder().decode(wasm.decryptLocal(k, e, packet)) !==
-          "browser private data"
+          new TextDecoder().decode(
+            wasm.decryptLocal(k, e, packet, new Uint8Array()),
+          ) !== "browser private data"
         )
           throw new Error("browser RNG/encryption");
       }

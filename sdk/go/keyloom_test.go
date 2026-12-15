@@ -57,7 +57,7 @@ func TestVectors(t *testing.T) {
 		if e != nil || hex.EncodeToString(header) != str(c, "header_hex") {
 			t.Fatal("header vector mismatch", e)
 		}
-		b, e := DecryptLocal(key, exchange, packet)
+		b, e := DecryptLocal(key, exchange, packet, must64(t, str(packet, "aad")))
 		if e != nil || hex.EncodeToString(b) != str(c, "plaintext_hex") {
 			t.Fatal("AES vector mismatch", e)
 		}
@@ -65,7 +65,7 @@ func TestVectors(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		b, e = DecryptLocal(key, exchange, generated)
+		b, e = DecryptLocal(key, exchange, generated, []byte("context"))
 		if e != nil || string(b) != "private" {
 			t.Fatal("local roundtrip", e)
 		}
@@ -77,7 +77,7 @@ func TestVectors(t *testing.T) {
 			raw, _ := Decode64(str(bad, field), -1)
 			raw[0] ^= 1
 			bad[field] = b64(raw)
-			if _, e := DecryptLocal(key, exchange, bad); e == nil {
+			if _, e := DecryptLocal(key, exchange, bad, must64(t, str(packet, "aad"))); e == nil {
 				t.Fatal("tamper accepted", field)
 			}
 		}
@@ -87,7 +87,7 @@ func TestVectors(t *testing.T) {
 				bad[k] = v
 			}
 			bad[field] = value
-			if _, e := DecryptLocal(key, exchange, bad); e == nil {
+			if _, e := DecryptLocal(key, exchange, bad, must64(t, str(packet, "aad"))); e == nil {
 				t.Fatal("metadata accepted", field)
 			}
 		}
@@ -230,11 +230,20 @@ func TestLive(t *testing.T) {
 				if e != nil || !valid {
 					t.Fatal("cross-language signature failed", e)
 				}
-				b, e := c.DecryptDocument(ctx, obj(cfg, "enc"+n), obj(r, "packet"+n))
+				b, e := c.DecryptDocument(ctx, obj(cfg, "enc"+n), obj(r, "packet"+n), []byte("customer=private"))
 				if e != nil || !bytes.Equal(b, doc) {
 					t.Fatal("cross-language decryption failed", e)
 				}
 			}
 		}
 	}
+}
+
+func must64(t *testing.T, s string) []byte {
+	t.Helper()
+	b, e := Decode64(s, -1)
+	if e != nil {
+		t.Fatal(e)
+	}
+	return b
 }

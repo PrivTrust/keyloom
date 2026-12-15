@@ -46,7 +46,12 @@ test("actual WASM AES vectors, fresh randomness and tamper rejection", () => {
     );
     assert.deepEqual(
       Buffer.from(
-        wasm.decryptLocal(json(c.key), json(c.exchange), json(c.packet)),
+        wasm.decryptLocal(
+          json(c.key),
+          json(c.exchange),
+          json(c.packet),
+          Buffer.from(c.packet.aad, "base64"),
+        ),
       ),
       bytes(c.plaintext_hex),
     );
@@ -61,7 +66,12 @@ test("actual WASM AES vectors, fresh randomness and tamper rejection", () => {
     assert.notEqual(packet.salt, c.packet.salt);
     assert.deepEqual(
       Buffer.from(
-        wasm.decryptLocal(json(c.key), json(c.exchange), json(packet)),
+        wasm.decryptLocal(
+          json(c.key),
+          json(c.exchange),
+          json(packet),
+          Buffer.from("context"),
+        ),
       ),
       Buffer.from("private"),
     );
@@ -77,7 +87,12 @@ test("actual WASM AES vectors, fresh randomness and tamper rejection", () => {
       b[0] ^= 1;
       bad[field] = b.toString("base64");
       assert.throws(() =>
-        wasm.decryptLocal(json(c.key), json(c.exchange), json(bad)),
+        wasm.decryptLocal(
+          json(c.key),
+          json(c.exchange),
+          json(bad),
+          Buffer.from(c.packet.aad, "base64"),
+        ),
       );
     }
     for (const [field, value] of [
@@ -91,6 +106,7 @@ test("actual WASM AES vectors, fresh randomness and tamper rejection", () => {
           json(c.key),
           json(c.exchange),
           json({ ...c.packet, [field]: value }),
+          Buffer.from(c.packet.aad, "base64"),
         ),
       );
   }
@@ -170,7 +186,9 @@ test("browser adapter transmits only digests/KEM material and sanitizes failures
     assert.equal(await c.verifyDocument(key, doc, signature), true);
     const packet = await c.encryptDocument(vector.key, doc);
     assert.deepEqual(
-      Buffer.from(await c.decryptDocument(vector.key, packet)),
+      Buffer.from(
+        await c.decryptDocument(vector.key, packet, new Uint8Array()),
+      ),
       doc,
     );
     const before = captured.length;

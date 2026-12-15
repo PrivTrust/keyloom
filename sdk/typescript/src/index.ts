@@ -82,6 +82,21 @@ export interface LocalPacket {
   aad: string;
   ciphertext: string;
 }
+export const SERVICE_ERROR_CODES: readonly string[] = [
+  "forbidden",
+  "invalid_request",
+  "key_disabled",
+  "not_found",
+  "operation_failed",
+  "overloaded",
+  "payload_too_large",
+  "randomness_unavailable",
+  "rate_limited",
+  "request_timeout",
+  "sealed",
+  "unauthorized",
+  "unavailable",
+];
 export class ProtocolError extends Error {
   constructor() {
     super("Invalid or unsupported protocol data");
@@ -118,18 +133,49 @@ function lp(value: string | Uint8Array): Buffer {
   return Buffer.concat([size, b]);
 }
 export function decode64(value: string, length?: number): Buffer {
-  need(
-    typeof value === "string" &&
-      /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
-        value,
-      ),
-  );
+  need(typeof value === "string");
   const b = Buffer.from(value, "base64");
   need(
     b.toString("base64") === value &&
       (length === undefined || b.length === length),
   );
   return b;
+}
+const PARAMETER_FIELDS = [
+  "kem",
+  "kdf",
+  "cipher",
+  "key_bytes",
+  "hkdf_salt_bytes",
+  "nonce_bytes",
+  "tag_bytes",
+  "execution",
+  "fresh_key_per_object_required",
+  "protocol_context_binding_required",
+] as const;
+function parametersMatch(
+  left: EncryptionParameters | null | undefined,
+  right: EncryptionParameters | null | undefined,
+): boolean {
+  return (
+    !!left &&
+    !!right &&
+    PARAMETER_FIELDS.every(
+      (k) =>
+        Object.hasOwn(left, k) &&
+        Object.hasOwn(right, k) &&
+        isDeepStrictEqual(left[k], right[k]),
+    )
+  );
+}
+export function checkExpectedAAD(
+  key: Key,
+  packet: LocalPacket,
+  expectedAAD: Uint8Array,
+): void {
+  need(expectedAAD instanceof Uint8Array && expectedAAD.length <= 65535);
+  encryptionHeader(key, packet);
+  need(decode64(packet.aad).equals(Buffer.from(expectedAAD)));
 }
 export function validateKey(key: Key, policy: string): Profile {
   need(key && key.api_version === "v1" && key.data_policy === policy);
@@ -171,7 +217,7 @@ export function validateKey(key: Key, policy: string): Profile {
         p.encryption_suite.cipher === "aes-256-gcm",
     );
     need(
-      isDeepStrictEqual(key.encryption_parameters, {
+      parametersMatch(key.encryption_parameters, {
         kem: "ml-kem-1024",
         kdf: p.encryption_suite.kdf,
         cipher: "aes-256-gcm",
@@ -328,10 +374,7 @@ export function encryptLocal(
   validateKey(key, "local-encryption");
   matchOperation(key, exchange);
   need(
-    isDeepStrictEqual(
-      exchange.encryption_parameters,
-      key.encryption_parameters,
-    ),
+    parametersMatch(exchange.encryption_parameters, key.encryption_parameters),
   );
   need(plaintext.length <= MAX_OBJECT_BYTES && aad.length <= 65535);
   const packet: LocalPacket = {
@@ -374,14 +417,13 @@ export function decryptLocal(
   key: Key,
   exchange: Exchange,
   packet: LocalPacket,
+  expectedAAD: Uint8Array,
 ): Buffer {
+  checkExpectedAAD(key, packet, expectedAAD);
   const header = encryptionHeader(key, packet);
   matchOperation(key, exchange);
   need(
-    isDeepStrictEqual(
-      exchange.encryption_parameters,
-      key.encryption_parameters,
-    ),
+    parametersMatch(exchange.encryption_parameters, key.encryption_parameters),
   );
   const ciphertext = decode64(packet.ciphertext);
   need(ciphertext.length >= 16 && ciphertext.length <= MAX_OBJECT_BYTES + 16);
@@ -421,6 +463,8 @@ export class Client {
   #token: string;
   #url: URL;
   #options: ClientOptions;
+  #agent: http.Agent | https.Agent;
+  #closed = false;
   constructor(baseUrl: string, options: ClientOptions) {
     const u = new URL(baseUrl);
     need(
@@ -434,19 +478,41 @@ export class Client {
         /^[\x21-\x7e]{1,4096}$/.test(options.token),
     );
     need(
-      (options.timeoutMs ?? 30000) > 0 &&
+      Number.isFinite(options.timeoutMs ?? 30000) &&
+        (options.timeoutMs ?? 30000) > 0 &&
+        (options.timeoutMs ?? 30000) <= 2147483647 &&
         (!options.unixSocket || options.unixSocket.startsWith("/")),
     );
+    this.#agent =
+      !options.unixSocket && u.protocol === "https:"
+        ? new https.Agent({
+            keepAlive: true,
+            maxSockets: 8,
+            maxFreeSockets: 2,
+            timeout: options.timeoutMs ?? 30000,
+            ca: options.ca,
+          })
+        : new http.Agent({
+            keepAlive: true,
+            maxSockets: 8,
+            maxFreeSockets: 2,
+            timeout: options.timeoutMs ?? 30000,
+          });
     this.#url = u;
     this.#token = options.token;
     this.#options = { ...options };
     delete (this.#options as Partial<ClientOptions>).token;
+  }
+  close(): void {
+    this.#closed = true;
+    this.#agent.destroy();
   }
   private request<T extends Response = Response>(
     method: string,
     path: string,
     body?: object,
   ): Promise<T> {
+    if (this.#closed) return Promise.reject(new APIError(0, "canceled"));
     const payload = body === undefined ? undefined : JSON.stringify(body);
     need(payload === undefined || Buffer.byteLength(payload) <= 100000);
     return new Promise((resolve, reject) => {
@@ -463,11 +529,11 @@ export class Client {
           path: u.pathname.replace(/\/$/, "") + "/v1" + path,
           method,
           ca: this.#options.ca,
+          agent: this.#agent,
           headers: {
             Authorization: "Bearer " + this.#token,
             "Content-Type": "application/json",
             Accept: "application/json",
-            Connection: "close",
           },
         },
         (res) => {
@@ -481,7 +547,9 @@ export class Client {
             } else chunks.push(chunk);
           });
           res.on("error", () =>
-            reject(new APIError(0, "transport_or_response_error")),
+            reject(
+              new APIError(0, this.#closed ? "canceled" : "transport_error"),
+            ),
           );
           res.on("end", () => {
             try {
@@ -489,18 +557,7 @@ export class Client {
                 let code = "http_error";
                 try {
                   const v = JSON.parse(Buffer.concat(chunks).toString()).error;
-                  if (
-                    [
-                      "sealed",
-                      "operation_failed",
-                      "invalid_request",
-                      "unauthenticated",
-                      "forbidden",
-                      "not_found",
-                      "rate_limited",
-                    ].includes(v)
-                  )
-                    code = v;
+                  if (SERVICE_ERROR_CODES.includes(v)) code = v;
                 } catch {
                   /* no response reflection */
                 }
@@ -520,12 +577,31 @@ export class Client {
       );
       const timer = setTimeout(() => {
         req.destroy();
-        reject(new APIError(0, "transport_or_response_error"));
+        reject(new APIError(0, "transport_error"));
       }, this.#options.timeoutMs ?? 30000);
       req.on("close", () => clearTimeout(timer));
-      req.on("error", () =>
-        reject(new APIError(0, "transport_or_response_error")),
-      );
+      req.on("error", (error: NodeJS.ErrnoException) => {
+        const code = error.code ?? "";
+        const kind = this.#closed
+          ? "canceled"
+          : [
+                "ECONNREFUSED",
+                "ENOTFOUND",
+                "EAI_AGAIN",
+                "ENETUNREACH",
+                "ENOENT",
+              ].includes(code)
+            ? "connect_failed"
+            : (code === "EPROTO" &&
+                  this.#url.protocol === "https:" &&
+                  !this.#options.unixSocket) ||
+                /CERT|TLS|SSL|SELF_SIGNED|UNABLE_TO_VERIFY/.test(code)
+              ? "tls_failed"
+              : code === "ETIMEDOUT"
+                ? "timeout"
+                : "transport_error";
+        reject(new APIError(0, kind));
+      });
       req.end(payload);
     });
   }
@@ -657,13 +733,18 @@ export class Client {
     need(document.length <= MAX_OBJECT_BYTES && aad.length <= 65535);
     return encryptLocal(key, await this.encapsulate(key.key_id), document, aad);
   }
-  async decryptDocument(key: Key, packet: LocalPacket): Promise<Buffer> {
-    encryptionHeader(key, packet);
+  async decryptDocument(
+    key: Key,
+    packet: LocalPacket,
+    expectedAAD: Uint8Array,
+  ): Promise<Buffer> {
+    checkExpectedAAD(key, packet, expectedAAD);
     need(key.key_custody === "service");
     return decryptLocal(
       key,
       await this.decapsulate(key.key_id, decode64(packet.kem_ciphertext, 1568)),
       packet,
+      expectedAAD,
     );
   }
 }

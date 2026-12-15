@@ -10,6 +10,8 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha512"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -29,15 +31,51 @@ import (
 type Object map[string]any
 
 var ErrProtocol = errors.New("keyloom: invalid or unsupported protocol data")
+var ErrAuthentication = fmt.Errorf("%w: authentication failed", ErrProtocol)
+var ErrRandomness = errors.New("keyloom: randomness unavailable")
 
 type APIError struct {
 	Status int
 	Code   string
+	cause  error
 }
 
 func (e *APIError) Error() string {
 	return fmt.Sprintf("keyloom request failed (%d, %s)", e.Status, e.Code)
 }
+
+var serviceErrorCodes = []string{"forbidden", "invalid_request", "key_disabled", "not_found", "operation_failed", "overloaded", "payload_too_large", "randomness_unavailable", "rate_limited", "request_timeout", "sealed", "unauthorized", "unavailable"}
+
+func transportError(err error) *APIError {
+	code := "transport_error"
+	var cause error
+	switch {
+	case errors.Is(err, context.Canceled):
+		code = "canceled"
+		cause = context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		code = "timeout"
+		cause = context.DeadlineExceeded
+	default:
+		var timeout net.Error
+		var cert *tls.CertificateVerificationError
+		var authority x509.UnknownAuthorityError
+		var hostname x509.HostnameError
+		var invalid x509.CertificateInvalidError
+		var op *net.OpError
+		if errors.As(err, &cert) || errors.As(err, &authority) || errors.As(err, &hostname) || errors.As(err, &invalid) {
+			code = "tls_failed"
+		} else if errors.As(err, &timeout) && timeout.Timeout() {
+			code = "timeout"
+		} else if errors.As(err, &op) && op.Op == "dial" {
+			code = "connect_failed"
+		}
+	}
+	return &APIError{Status: 0, Code: code, cause: cause}
+}
+func (e *APIError) Unwrap() error { return e.cause }
+func ServiceErrorCodes() []string { return append([]string(nil), serviceErrorCodes...) }
+func (c *Client) Close()          { c.http.CloseIdleConnections() }
 
 type Options struct {
 	UnixSocket          string
@@ -67,7 +105,7 @@ func NewClient(baseURL, token string, options Options) (*Client, error) {
 			return nil, ErrProtocol
 		}
 	}
-	transport := &http.Transport{MaxResponseHeaderBytes: 16384, DisableKeepAlives: true}
+	transport := &http.Transport{MaxResponseHeaderBytes: 16384, MaxIdleConns: 8, MaxIdleConnsPerHost: 2, IdleConnTimeout: 30 * time.Second}
 	if options.UnixSocket != "" {
 		if !strings.HasPrefix(options.UnixSocket, "/") {
 			return nil, ErrProtocol
@@ -105,12 +143,12 @@ func (c *Client) request(ctx context.Context, method, path string, body Object) 
 	req.Header.Set("Accept", "application/json")
 	res, err := c.http.Do(req)
 	if err != nil {
-		return nil, &APIError{0, "transport_or_response_error"}
+		return nil, transportError(err)
 	}
 	defer res.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(res.Body, 1048577))
 	if err != nil {
-		return nil, &APIError{0, "transport_or_response_error"}
+		return nil, transportError(err)
 	}
 	if len(raw) > 1048576 {
 		return nil, ErrProtocol
@@ -119,12 +157,12 @@ func (c *Client) request(ctx context.Context, method, path string, body Object) 
 	err = json.Unmarshal(raw, &value)
 	if res.StatusCode != 200 {
 		code := "http_error"
-		for _, v := range []string{"sealed", "operation_failed", "invalid_request", "unauthenticated", "forbidden", "not_found", "rate_limited"} {
+		for _, v := range serviceErrorCodes {
 			if str(value, "error") == v {
 				code = v
 			}
 		}
-		return nil, &APIError{res.StatusCode, code}
+		return nil, &APIError{Status: res.StatusCode, Code: code}
 	}
 	if err != nil || str(value, "api_version") != "v1" {
 		return nil, ErrProtocol
@@ -260,8 +298,8 @@ func (c *Client) EncryptDocument(ctx context.Context, key Object, document, aad 
 	}
 	return EncryptLocal(key, r, document, aad)
 }
-func (c *Client) DecryptDocument(ctx context.Context, key, packet Object) ([]byte, error) {
-	if _, e := EncryptionHeader(key, packet); e != nil {
+func (c *Client) DecryptDocument(ctx context.Context, key, packet Object, expectedAAD []byte) ([]byte, error) {
+	if e := CheckExpectedAAD(key, packet, expectedAAD); e != nil {
 		return nil, e
 	}
 	if str(key, "key_custody") != "service" {
@@ -275,7 +313,7 @@ func (c *Client) DecryptDocument(ctx context.Context, key, packet Object) ([]byt
 	if e != nil {
 		return nil, e
 	}
-	return DecryptLocal(key, r, packet)
+	return DecryptLocal(key, r, packet, expectedAAD)
 }
 func str(o Object, k string) string { s, _ := o[k].(string); return s }
 func obj(o Object, k string) Object {
@@ -332,6 +370,35 @@ func appendFields(out []byte, fields ...[]byte) ([]byte, error) {
 	}
 	return out, nil
 }
+
+var parameterFields = []string{"kem", "kdf", "cipher", "key_bytes", "hkdf_salt_bytes", "nonce_bytes", "tag_bytes", "execution", "fresh_key_per_object_required", "protocol_context_binding_required"}
+
+func parametersMatch(a, b Object) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	for _, k := range parameterFields {
+		v, ok := a[k]
+		w, other := b[k]
+		if !ok || !other || !reflect.DeepEqual(v, w) {
+			return false
+		}
+	}
+	return true
+}
+func CheckExpectedAAD(key, packet Object, expectedAAD []byte) error {
+	if len(expectedAAD) > 65535 {
+		return ErrProtocol
+	}
+	if _, e := EncryptionHeader(key, packet); e != nil {
+		return e
+	}
+	aad, e := Decode64(str(packet, "aad"), -1)
+	if e != nil || !hmac.Equal(aad, expectedAAD) {
+		return ErrProtocol
+	}
+	return nil
+}
 func ValidateKey(key Object, policy string) (Object, error) {
 	p := obj(key, "profile_configuration")
 	_, contextOK := p["context"].(string)
@@ -355,7 +422,7 @@ func ValidateKey(key Object, policy string) (Object, error) {
 		s := obj(p, "encryption_suite")
 		k := str(s, "kdf")
 		expected := Object{"kem": "ml-kem-1024", "kdf": k, "cipher": "aes-256-gcm", "key_bytes": float64(32), "hkdf_salt_bytes": float64(32), "nonce_bytes": float64(12), "tag_bytes": float64(16), "execution": "customer-side", "fresh_key_per_object_required": true, "protocol_context_binding_required": true}
-		if str(p, "algorithm") != "ml-kem-1024" || (k != "hkdf-sha384" && k != "hkdf-sha512") || str(s, "cipher") != "aes-256-gcm" || !reflect.DeepEqual(obj(key, "encryption_parameters"), expected) {
+		if str(p, "algorithm") != "ml-kem-1024" || (k != "hkdf-sha384" && k != "hkdf-sha512") || str(s, "cipher") != "aes-256-gcm" || !parametersMatch(obj(key, "encryption_parameters"), expected) {
 			return nil, ErrProtocol
 		}
 	} else {
@@ -480,7 +547,7 @@ func localAEAD(key, exchange, packet Object) (cipher.AEAD, []byte, []byte, error
 	if e != nil {
 		return nil, nil, nil, e
 	}
-	if !matchOperation(key, exchange) || !reflect.DeepEqual(obj(key, "encryption_parameters"), obj(exchange, "encryption_parameters")) {
+	if !matchOperation(key, exchange) || !parametersMatch(obj(key, "encryption_parameters"), obj(exchange, "encryption_parameters")) {
 		return nil, nil, nil, ErrProtocol
 	}
 	ss, e := Decode64(str(exchange, "shared_secret"), 32)
@@ -511,10 +578,10 @@ func EncryptLocal(key, exchange Object, plaintext, aad []byte) (Object, error) {
 	salt := make([]byte, 32)
 	nonce := make([]byte, 12)
 	if _, e := rand.Read(salt); e != nil {
-		return nil, errors.New("keyloom: randomness unavailable")
+		return nil, ErrRandomness
 	}
 	if _, e := rand.Read(nonce); e != nil {
-		return nil, errors.New("keyloom: randomness unavailable")
+		return nil, ErrRandomness
 	}
 	packet := Object{"format": "keyloom-local-aes-v1", "key_id": key["key_id"], "profile_id": key["profile_id"], "profile_revision": key["profile_revision"], "kdf": str(obj(key, "encryption_parameters"), "kdf"), "kem_ciphertext": exchange["ciphertext"], "salt": b64(salt), "nonce": b64(nonce), "aad": b64(aad), "ciphertext": ""}
 	a, n, h, e := localAEAD(key, exchange, packet)
@@ -524,7 +591,10 @@ func EncryptLocal(key, exchange Object, plaintext, aad []byte) (Object, error) {
 	packet["ciphertext"] = b64(a.Seal(nil, n, plaintext, h))
 	return packet, nil
 }
-func DecryptLocal(key, exchange, packet Object) ([]byte, error) {
+func DecryptLocal(key, exchange, packet Object, expectedAAD []byte) ([]byte, error) {
+	if e := CheckExpectedAAD(key, packet, expectedAAD); e != nil {
+		return nil, e
+	}
 	a, n, h, e := localAEAD(key, exchange, packet)
 	if e != nil {
 		return nil, e
@@ -535,7 +605,7 @@ func DecryptLocal(key, exchange, packet Object) ([]byte, error) {
 	}
 	plain, e := a.Open(nil, n, ct, h)
 	if e != nil {
-		return nil, errors.New("keyloom: decryption authentication failed")
+		return nil, ErrAuthentication
 	}
 	return plain, nil
 }

@@ -47,7 +47,12 @@ test("local encryption vectors and tamper rejection", () => {
       c.header_hex,
     );
     assert.equal(
-      decryptLocal(c.key, c.exchange, c.packet).toString("hex"),
+      decryptLocal(
+        c.key,
+        c.exchange,
+        c.packet,
+        decode64(c.packet.aad),
+      ).toString("hex"),
       c.plaintext_hex,
     );
     const packet = encryptLocal(
@@ -56,7 +61,15 @@ test("local encryption vectors and tamper rejection", () => {
       Buffer.from("private"),
       Buffer.from("context"),
     );
-    assert.equal(decryptLocal(c.key, c.exchange, packet).toString(), "private");
+    assert.equal(
+      decryptLocal(
+        c.key,
+        c.exchange,
+        packet,
+        Buffer.from("context"),
+      ).toString(),
+      "private",
+    );
     assert.notEqual(packet.salt, c.packet.salt);
     for (const field of [
       "salt",
@@ -69,7 +82,9 @@ test("local encryption vectors and tamper rejection", () => {
       const b = decode64(bad[field]);
       b[0] ^= 1;
       bad[field] = b.toString("base64");
-      assert.throws(() => decryptLocal(c.key, c.exchange, bad));
+      assert.throws(() =>
+        decryptLocal(c.key, c.exchange, bad, decode64(c.packet.aad)),
+      );
     }
     for (const [field, value] of [
       ["kdf", "unknown"],
@@ -79,7 +94,12 @@ test("local encryption vectors and tamper rejection", () => {
       ["extra", "x"],
     ])
       assert.throws(() =>
-        decryptLocal(c.key, c.exchange, { ...c.packet, [field]: value }),
+        decryptLocal(
+          c.key,
+          c.exchange,
+          { ...c.packet, [field]: value },
+          decode64(c.packet.aad),
+        ),
       );
   }
 });
@@ -196,7 +216,11 @@ test(
             true,
           );
           assert.deepEqual(
-            await c.decryptDocument(cfg["enc" + n], result["packet" + n]),
+            await c.decryptDocument(
+              cfg["enc" + n],
+              result["packet" + n],
+              Buffer.from("customer=private"),
+            ),
             doc,
           );
         }

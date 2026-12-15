@@ -17,3 +17,5 @@ sdk/**/__pycache__/
 sdk/**/*.egg-info/
 sdk/**/.venv/
 sdk/rust/wasm/pkg/
+!docs/
+!docs/openapi.json

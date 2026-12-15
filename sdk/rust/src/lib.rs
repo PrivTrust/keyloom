@@ -9,6 +9,21 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha384, Sha512};
 use zeroize::Zeroizing;
+pub const SERVICE_ERROR_CODES: &[&str] = &[
+    "forbidden",
+    "invalid_request",
+    "key_disabled",
+    "not_found",
+    "operation_failed",
+    "overloaded",
+    "payload_too_large",
+    "randomness_unavailable",
+    "rate_limited",
+    "request_timeout",
+    "sealed",
+    "unauthorized",
+    "unavailable",
+];
 pub type Object = Value;
 pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug)]
@@ -57,6 +72,30 @@ pub fn decode64(value: &str, length: Option<usize>) -> Result<Vec<u8>> {
     need(B64.encode(&b) == value && length.is_none_or(|l| l == b.len()))?;
     Ok(b)
 }
+const PARAMETER_FIELDS: &[&str] = &[
+    "kem",
+    "kdf",
+    "cipher",
+    "key_bytes",
+    "hkdf_salt_bytes",
+    "nonce_bytes",
+    "tag_bytes",
+    "execution",
+    "fresh_key_per_object_required",
+    "protocol_context_binding_required",
+];
+fn parameters_match(left: &Value, right: &Value) -> bool {
+    left.is_object()
+        && right.is_object()
+        && PARAMETER_FIELDS
+            .iter()
+            .all(|k| left.get(*k).is_some() && right.get(*k).is_some() && left[*k] == right[*k])
+}
+pub fn check_expected_aad(key: &Value, packet: &Value, expected_aad: &[u8]) -> Result<()> {
+    need(expected_aad.len() <= 65535)?;
+    encryption_header(key, packet)?;
+    need(decode64(s(packet, "aad"), None)? == expected_aad)
+}
 pub fn validate_key<'a>(key: &'a Value, policy: &str) -> Result<&'a Value> {
     need(s(key, "api_version") == "v1" && s(key, "data_policy") == policy)?;
     id(s(key, "key_id"))?;
@@ -94,10 +133,10 @@ pub fn validate_key<'a>(key: &'a Value, policy: &str) -> Result<&'a Value> {
                     && ["hkdf-sha384", "hkdf-sha512"].contains(&s(suite, "kdf"))
                     && s(suite, "cipher") == "aes-256-gcm",
             )?;
-            need(
-                key["encryption_parameters"]
-                    == json!({"kem":"ml-kem-1024","kdf":suite["kdf"],"cipher":"aes-256-gcm","key_bytes":32,"hkdf_salt_bytes":32,"nonce_bytes":12,"tag_bytes":16,"execution":"customer-side","fresh_key_per_object_required":true,"protocol_context_binding_required":true}),
-            )?
+            need(parameters_match(
+                &key["encryption_parameters"],
+                &json!({"kem":"ml-kem-1024","kdf":suite["kdf"],"cipher":"aes-256-gcm","key_bytes":32,"hkdf_salt_bytes":32,"nonce_bytes":12,"tag_bytes":16,"execution":"customer-side","fresh_key_per_object_required":true,"protocol_context_binding_required":true}),
+            ))?
         }
         _ => return Err(Error::Protocol),
     };
@@ -231,7 +270,10 @@ fn local_key(
 ) -> Result<(Aes256Gcm, [u8; 12], Vec<u8>)> {
     let header = encryption_header(key, packet)?;
     match_operation(key, exchange)?;
-    need(key["encryption_parameters"] == exchange["encryption_parameters"])?;
+    need(parameters_match(
+        &key["encryption_parameters"],
+        &exchange["encryption_parameters"],
+    ))?;
     let secret = Zeroizing::new(decode64(s(exchange, "shared_secret"), Some(32))?);
     let aes_key = derive_key(
         s(packet, "kdf"),
@@ -265,7 +307,13 @@ pub fn encrypt_local(key: &Value, exchange: &Value, plaintext: &[u8], aad: &[u8]
     packet["ciphertext"] = json!(B64.encode(ciphertext));
     Ok(packet)
 }
-pub fn decrypt_local(key: &Value, exchange: &Value, packet: &Value) -> Result<Zeroizing<Vec<u8>>> {
+pub fn decrypt_local(
+    key: &Value,
+    exchange: &Value,
+    packet: &Value,
+    expected_aad: &[u8],
+) -> Result<Zeroizing<Vec<u8>>> {
+    check_expected_aad(key, packet, expected_aad)?;
     let (cipher, nonce, header) = local_key(key, exchange, packet)?;
     let ciphertext = decode64(s(packet, "ciphertext"), None)?;
     need((16..=MAX_OBJECT_BYTES + 16).contains(&ciphertext.len()))?;

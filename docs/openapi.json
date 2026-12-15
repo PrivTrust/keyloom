@@ -1949,7 +1949,22 @@
             "const": "v1"
           },
           "error": {
-            "type": "string"
+            "type": "string",
+            "enum": [
+              "forbidden",
+              "invalid_request",
+              "key_disabled",
+              "not_found",
+              "operation_failed",
+              "overloaded",
+              "payload_too_large",
+              "randomness_unavailable",
+              "rate_limited",
+              "request_timeout",
+              "sealed",
+              "unauthorized",
+              "unavailable"
+            ]
           }
         },
         "required": [
@@ -2665,7 +2680,7 @@
       },
       "EncryptionParameters": {
         "type": "object",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "required": [
           "kem",
           "kdf",

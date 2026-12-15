@@ -74,7 +74,23 @@ pub fn router(app: Arc<App>) -> Router {
         .layer(middleware::from_fn_with_state(app.clone(), boundary))
         .with_state(app)
 }
+pub const ERROR_CODES: &[&str] = &[
+    "forbidden",
+    "invalid_request",
+    "key_disabled",
+    "not_found",
+    "operation_failed",
+    "overloaded",
+    "payload_too_large",
+    "randomness_unavailable",
+    "rate_limited",
+    "request_timeout",
+    "sealed",
+    "unauthorized",
+    "unavailable",
+];
 fn error(status: StatusCode, code: &str) -> Response {
+    debug_assert!(ERROR_CODES.contains(&code), "undeclared API error code");
     (status, Json(json!({"api_version":"v1", "error":code}))).into_response()
 }
 fn now() -> u64 {
@@ -218,6 +234,7 @@ async fn boundary(State(app): State<Arc<App>>, mut request: Request, next: Next)
                 StatusCode::CONFLICT => "key_disabled",
                 StatusCode::TOO_MANY_REQUESTS => "rate_limited",
                 StatusCode::PAYLOAD_TOO_LARGE => "payload_too_large",
+                StatusCode::REQUEST_TIMEOUT => "request_timeout",
                 _ => "invalid_request",
             },
         );

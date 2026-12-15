@@ -51,12 +51,18 @@ fn vectors() {
             unhex(st(&c, "header_hex"))
         );
         assert_eq!(
-            &*decrypt_local(key, exchange, packet).unwrap(),
+            &*decrypt_local(
+                key,
+                exchange,
+                packet,
+                &decode64(st(packet, "aad"), None).unwrap()
+            )
+            .unwrap(),
             &unhex(st(&c, "plaintext_hex"))
         );
         let generated = encrypt_local(key, exchange, b"private", b"context").unwrap();
         assert_eq!(
-            &*decrypt_local(key, exchange, &generated).unwrap(),
+            &*decrypt_local(key, exchange, &generated, b"context").unwrap(),
             b"private"
         );
         use base64::{engine::general_purpose::STANDARD, Engine};
@@ -65,7 +71,13 @@ fn vectors() {
             let mut b = decode64(st(&bad, f), None).unwrap();
             b[0] ^= 1;
             bad[f] = json!(STANDARD.encode(b));
-            assert!(decrypt_local(key, exchange, &bad).is_err())
+            assert!(decrypt_local(
+                key,
+                exchange,
+                &bad,
+                &decode64(st(packet, "aad"), None).unwrap()
+            )
+            .is_err())
         }
         for (f, v) in [
             ("kdf", json!("unknown")),
@@ -76,7 +88,13 @@ fn vectors() {
         ] {
             let mut bad = packet.clone();
             bad[f] = v;
-            assert!(decrypt_local(key, exchange, &bad).is_err())
+            assert!(decrypt_local(
+                key,
+                exchange,
+                &bad,
+                &decode64(st(packet, "aad"), None).unwrap()
+            )
+            .is_err())
         }
     }
 }
@@ -174,8 +192,12 @@ fn live() {
                     .verify_document(&cfg[format!("sign{n}")], &doc, &r[format!("signature{n}")])
                     .unwrap());
                 assert_eq!(
-                    &*c.decrypt_document(&cfg[format!("enc{n}")], &r[format!("packet{n}")])
-                        .unwrap(),
+                    &*c.decrypt_document(
+                        &cfg[format!("enc{n}")],
+                        &r[format!("packet{n}")],
+                        b"customer=private"
+                    )
+                    .unwrap(),
                     &doc
                 )
             }
