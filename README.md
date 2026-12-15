@@ -33,6 +33,8 @@ flowchart LR
     Seal --> Crypto
 ```
 
+Normal cryptographic operations can run concurrently. Shared lifecycle admission and bounded key locks coordinate key use with rotation, disable and deletion; sealing and unsealing take exclusive access after active work drains. Storage and audit writes remain serialized.
+
 The service has no native TCP listener. A deployment that needs remote access supplies a separately secured gateway. Browser use requires an HTTPS gateway with appropriate authentication and CORS controls; the WebAssembly package does not expose the Unix socket directly to browsers.
 
 ### Profiles: algorithm choices and policy together
@@ -109,7 +111,7 @@ The SDKs provide service clients and local cryptographic helpers. Packages are c
 | Java | [Java SDK](sdk/java/README.md) |
 | WebAssembly | [Rust WebAssembly build and browser integration](sdk/rust/wasm/README.md) |
 
-Start with the [SDK overview](sdk/README.md). The service contract is documented in the [API guide](docs/api.md), [customer OpenAPI specification](docs/openapi.json) and [operator OpenAPI specification](docs/operator-openapi.json).
+Start with the [SDK overview](sdk/README.md) and [async/concurrency integration guide](sdk/async.md). The service contract is documented in the [API guide](docs/api.md), [customer OpenAPI specification](docs/openapi.json) and [operator OpenAPI specification](docs/operator-openapi.json).
 
 ## Build and run locally
 

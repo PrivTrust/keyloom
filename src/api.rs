@@ -1,4 +1,5 @@
 use crate::{
+    concurrency::OperationGate,
     crypto, digest,
     profile::{crypto_operation, Algorithm, DataPolicy, KeyCustody, Registry},
     store::{KeyMetadata, Store},
@@ -41,7 +42,7 @@ pub struct App {
     pub capacity: Arc<Semaphore>,
     pub http_capacity: Arc<Semaphore>,
     // Serializes lifecycle changes with in-flight operations: disable/delete completes after prior work.
-    pub operation_lock: Mutex<()>,
+    pub operation_lock: OperationGate,
 }
 pub fn router(app: Arc<App>) -> Router {
     Router::new()
@@ -172,28 +173,25 @@ async fn boundary(State(app): State<Arc<App>>, mut request: Request, next: Next)
         let audit_request = request_id.clone();
         let task = tokio::task::spawn_blocking(move || {
             let _permit = task_permit;
-            let _gate = a
-                .operation_lock
-                .lock()
-                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-            let _panic_seal = a.store.panic_guard();
-            if !a.store.is_available() {
-                return Err(StatusCode::SERVICE_UNAVAILABLE);
-            }
-
             let p = &a.principals[index];
-            let checked = if !p.operations.contains(operation) {
-                Err(StatusCode::FORBIDDEN)
-            } else {
-                key(&a, p, &id, operation).map(|_| ())
+            let check = || {
+                let checked = if !p.operations.contains(operation) {
+                    Err(StatusCode::FORBIDDEN)
+                } else {
+                    key(&a, p, &id, operation).map(|_| ())
+                };
+                let audit_id = if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    Some(id.clone())
+                } else {
+                    None
+                };
+                internal(a.store.audit(&json!({"timestamp":now(),"request_id":audit_request,"caller":p.id,"tenant":p.tenant,"key_id":audit_id,"operation":operation,"state":"preflight","status":checked.as_ref().map(|_|200u16).unwrap_or_else(|s|s.as_u16())})))?;
+                checked
             };
-            let audit_id = if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
-                Some(id)
-            } else {
-                None
-            };
-            internal(a.store.audit(&json!({"timestamp":now(),"request_id":audit_request,"caller":p.id,"tenant":p.tenant,"key_id":audit_id,"operation":operation,"state":"preflight","status":checked.as_ref().map(|_|200u16).unwrap_or_else(|s|s.as_u16())})))?;
-            checked
+            internal(
+                a.operation_lock
+                    .run(&a.store, Some((&p.tenant, &id)), false, check),
+            )?
         });
         match tokio::time::timeout_at(deadline, task).await {
             Ok(Ok(Ok(()))) => (),
@@ -293,17 +291,21 @@ where
     let state = app.clone();
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let _guard = app.operation_lock.lock().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        let _panic_seal=app.store.panic_guard();
-        if !app.store.is_available() {return Err(StatusCode::SERVICE_UNAVAILABLE);}
-
         let p = &app.principals[caller.0];
+        let execute = || {
         internal(app.store.audit(&json!({"timestamp":now(),"request_id":caller.1,"caller":p.id,"tenant":p.tenant,"operation":operation,"key_id":id,"key_version":1,"state":"started"})))?;
         let result = if !p.operations.contains(operation) { Err(StatusCode::FORBIDDEN) } else { f(&app,p) };
         let completed=json!({"timestamp":now(),"request_id":caller.1,"caller":p.id,"tenant":p.tenant,"operation":operation,"key_id":id.as_ref().map(|s|json!(s)).or_else(||result.as_ref().ok().and_then(|v|v.get("key_id").cloned())),"key_version":1,"state":"completed","status":result.as_ref().map(|_|200u16).unwrap_or_else(|s|s.as_u16()),"profile_revision":result.as_ref().ok().and_then(|v|v.get("profile_revision")),"profile_id":result.as_ref().ok().and_then(|v|v.get("profile_id"))});
         internal(app.store.audit(&completed))?;
         eprintln!("{}", json!({"timestamp":now(),"request_id":caller.1,"caller":p.id,"tenant":p.tenant,"operation":operation,"key_id":id,"outcome":if result.is_ok(){"allowed"}else{"rejected"}}));
         result
+        };
+        internal(app.operation_lock.run(
+            &app.store,
+            id.as_deref().map(|id| (p.tenant.as_str(), id)),
+            matches!(operation, "disable" | "delete" | "rotate" | "register-public"),
+            execute,
+        ))?
     }).await;
     match result {
         Ok(Ok(v)) => Json(v).into_response(),
@@ -623,44 +625,50 @@ async fn register_public(
     axum::Extension(c): axum::Extension<Caller>,
     Json(req): Json<RegisterPublic>,
 ) -> Response {
-    work(a, c, "register-public", None, move |a, p| {
-        if !p.profiles.contains(&req.profile_id) {
-            return Err(StatusCode::FORBIDDEN);
-        }
-        let profile = a
-            .registry
-            .resolve(&req.profile_id, req.profile_revision)
-            .ok_or(StatusCode::BAD_REQUEST)?
-            .clone();
-        if profile.algorithm != Algorithm::MlKem1024
-            || profile.effective_key_custody() != KeyCustody::Customer
-        {
-            return Err(StatusCode::BAD_REQUEST);
-        }
-        if let Some(id) = &req.replaces {
-            if !p.operations.contains("rotate") {
+    work(
+        a,
+        c,
+        "register-public",
+        req.replaces.clone(),
+        move |a, p| {
+            if !p.profiles.contains(&req.profile_id) {
                 return Err(StatusCode::FORBIDDEN);
             }
-            key(a, p, id, "rotate")?;
-        }
-        if req.public_key.len() > 2092 {
-            return Err(StatusCode::BAD_REQUEST);
-        }
-        let public_key = decode(&req.public_key)?;
-        crypto::validate_kem_public(&public_key).map_err(|_| StatusCode::BAD_REQUEST)?;
-        let m = KeyMetadata {
-            id: hex(&internal(crypto::random::<16>())?),
-            tenant: p.tenant.clone(),
-            profile,
-            public_key: public_key.to_vec(),
-            created_at: now(),
-            replaces: req.replaces,
-        };
-        let response = metadata(&m, false);
-        // Authenticated public-only record: no private key is generated, imported, or retained.
-        internal(a.store.insert(m, &[]))?;
-        Ok(response)
-    })
+            let profile = a
+                .registry
+                .resolve(&req.profile_id, req.profile_revision)
+                .ok_or(StatusCode::BAD_REQUEST)?
+                .clone();
+            if profile.algorithm != Algorithm::MlKem1024
+                || profile.effective_key_custody() != KeyCustody::Customer
+            {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            if let Some(id) = &req.replaces {
+                if !p.operations.contains("rotate") {
+                    return Err(StatusCode::FORBIDDEN);
+                }
+                key(a, p, id, "rotate")?;
+            }
+            if req.public_key.len() > 2092 {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            let public_key = decode(&req.public_key)?;
+            crypto::validate_kem_public(&public_key).map_err(|_| StatusCode::BAD_REQUEST)?;
+            let m = KeyMetadata {
+                id: hex(&internal(crypto::random::<16>())?),
+                tenant: p.tenant.clone(),
+                profile,
+                public_key: public_key.to_vec(),
+                created_at: now(),
+                replaces: req.replaces,
+            };
+            let response = metadata(&m, false);
+            // Authenticated public-only record: no private key is generated, imported, or retained.
+            internal(a.store.insert(m, &[]))?;
+            Ok(response)
+        },
+    )
     .await
 }
 #[derive(Deserialize, zeroize::ZeroizeOnDrop)]

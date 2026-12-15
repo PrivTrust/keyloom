@@ -294,14 +294,21 @@ impl Store {
                 }
             });
     }
+    /// For exclusive lifecycle workers only. Parallel data workers must use
+    /// OperationGate::run so fault sealing drains their peers before wiping keys.
     pub fn panic_guard(&self) -> PanicSeal<'_> {
         PanicSeal(self)
     }
-    fn fault_seal(&self) {
-        if self.phase.load(Ordering::Acquire) != SHUTDOWN {
-            self.phase.store(FAULTED, Ordering::Release);
-        }
+    pub(crate) fn begin_fault(&self) {
+        let _ = self
+            .phase
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |phase| {
+                (phase != SHUTDOWN).then_some(FAULTED)
+            });
         self.epoch.fetch_add(1, Ordering::AcqRel);
+    }
+    fn fault_seal(&self) {
+        self.begin_fault();
         self.finish_seal();
     }
     pub fn audit(&self, event: &serde_json::Value) -> StoreResult<()> {

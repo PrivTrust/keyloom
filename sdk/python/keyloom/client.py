@@ -106,8 +106,8 @@ class Client:
             timeout,
             tls_context or ssl.create_default_context(),
         )
-        self._capacity = threading.BoundedSemaphore(8)
-        self._pool_lock = threading.Lock()
+        self._pool_lock = threading.Condition()
+        self._inflight = 0
         self._idle = []
         self._active = {}
         self._closed = threading.Event()
@@ -118,14 +118,16 @@ class Client:
 
     def close(self):
         """Close idle/active sockets without retaining credentials in diagnostics."""
-        self._closed.set()
         with self._pool_lock:
+            self._closed.set()
             for conn, _ in self._idle:
                 conn.close()
             self._idle.clear()
             active = list(self._active.items())
-        for cancel, sockets in active:
+            self._pool_lock.notify_all()
+        for cancel, (sockets, result) in active:
             self._abort(cancel, sockets)
+            self._publish(result, (None, APIError(0, "canceled"), None))
 
     def __enter__(self):
         return self
@@ -142,6 +144,15 @@ class Client:
             except OSError:
                 pass
             sock.close()
+
+    @staticmethod
+    def _publish(result, value):
+        # Cancellation may have already delivered the result. Never block a
+        # late DNS/connect worker on a queue its caller no longer consumes.
+        try:
+            result.put_nowait(value)
+        except queue.Full:
+            pass
 
     def _make_connection(self, remaining):
         u = self._url
@@ -176,11 +187,19 @@ class Client:
             None if body is None else json.dumps(body, separators=(",", ":")).encode()
         )
         require(payload is None or len(payload) <= 100000)
-        if not self._capacity.acquire(timeout=max(0, deadline - time.monotonic())):
-            raise APIError(0, "timeout")
         cancel, sockets = threading.Event(), []
         result = queue.Queue(maxsize=1)
         with self._pool_lock:
+            while self._inflight >= 8 and not self._closed.is_set():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise APIError(0, "timeout")
+                self._pool_lock.wait(remaining)
+            if self._closed.is_set():
+                raise APIError(0, "canceled")
+            if time.monotonic() >= deadline:
+                raise APIError(0, "timeout")
+            self._inflight += 1
             conn = None
             while self._idle:
                 candidate, idle_since = self._idle.pop()
@@ -188,7 +207,7 @@ class Client:
                     conn = candidate
                     break
                 candidate.close()
-            self._active[cancel] = sockets
+            self._active[cancel] = (sockets, result)
 
         def exchange():
             nonlocal conn
@@ -243,9 +262,9 @@ class Client:
                     raise ProtocolError("invalid response JSON") from None
                 require(isinstance(value, dict) and value.get("api_version") == "v1")
                 success = True
-                result.put((value, None, conn))
+                self._publish(result, (value, None, conn))
             except (APIError, ProtocolError) as exc:
-                result.put((None, exc, None))
+                self._publish(result, (None, exc, None))
             except Exception as exc:
                 code = (
                     "canceled"
@@ -258,15 +277,25 @@ class Client:
                     if phase == "connect"
                     else "transport_error"
                 )
-                result.put((None, APIError(0, code), None))
+                self._publish(result, (None, APIError(0, code), None))
             finally:
                 if conn and (not success or cancel.is_set() or self._closed.is_set()):
                     conn.close()
                 with self._pool_lock:
                     self._active.pop(cancel, None)
-                self._capacity.release()
+                    self._inflight -= 1
+                    self._pool_lock.notify()
 
-        threading.Thread(target=exchange, daemon=True, name="keyloom-request").start()
+        try:
+            threading.Thread(target=exchange, daemon=True, name="keyloom-request").start()
+        except Exception:
+            if conn:
+                conn.close()
+            with self._pool_lock:
+                self._active.pop(cancel, None)
+                self._inflight -= 1
+                self._pool_lock.notify()
+            raise APIError(0, "transport_error") from None
         try:
             value, error, reusable = result.get(
                 timeout=max(0, deadline - time.monotonic())

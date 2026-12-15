@@ -100,3 +100,7 @@ Even graceful reseal cannot promise wiping every compiler/register/stack tempora
 Use the hardened Compose configuration with non-root UID 65532, read-only root, dropped capabilities, no-new-privileges, seccomp, resource limits, core limit 0, and the required memlock limit. Its grace period is now 60 seconds; forced termination still has the limitations above. Provision/verify host LSM, crash-collector, swap/hibernation, backup, operator privilege, audit forwarding, and incident-response policies. Never publish the operator socket through a network gateway or give the global wrapping key/operator credential to customer SDKs.
 
 This lifecycle adds operational key isolation; it does not establish CMVP validation, NIAP/CSfC approval, host-compromise protection, an HSM boundary, or CNSA 2.0 qualification. Existing requirements in cnsa2.md and security.md remain open.
+
+## Parallel operations and draining
+
+Normal operations share lifecycle admission; key use and key lifecycle mutations coordinate through bounded tenant/key lock stripes. Seal/shutdown close admission immediately and take exclusive lifecycle access after active workers drain. A queued operation rechecks availability after acquiring its key lock. Guarded data-worker panics mark the service faulted before releasing admission, then drain other workers before clearing the wrapping key. A hung worker can delay this drain. See [async and concurrency guidance](../sdk/async.md).

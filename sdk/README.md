@@ -73,3 +73,7 @@ docker run --rm --network none keyloom-sdk-tests:local
 This image contains development tools; it is **not** the production service image. Its live test starts a temporary sealed service in explicit development mode, unseals with fixture-only operator material, and inspects customer requests through a local Unix proxy. Every language produces both digest choices and both encryption choices; every language verifies/decrypts every producer's output. No real credentials or customer data are used. The fixture and processes are removed afterward. On a machine with all five runtimes installed, build the root service and TypeScript package first, then run `python3 sdk/tests/run_live.py`.
 
 The shared [fixtures](fixtures/) are public deterministic test material. SDK tests match the Rust service's frozen digest vectors, independent HKDF vectors and independently generated local AES vectors; they reject altered ciphertext, salt, nonce, context/AAD and profile metadata. See [protocol.md](protocol.md) and [validation.md](validation.md) for scope and remaining gates.
+
+## Concurrency and async applications
+
+See [concurrency and async integration](async.md) for execution models, bounded worker patterns, cancellation semantics and event-loop-safe usage in all five languages and WebAssembly.

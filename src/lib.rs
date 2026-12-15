@@ -1,5 +1,6 @@
 #![deny(unsafe_code)]
 pub mod api;
+pub mod concurrency;
 pub mod crypto;
 #[allow(unsafe_code)]
 pub mod platform;

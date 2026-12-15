@@ -185,7 +185,7 @@ async fn unseal(
         let _permit = permit;
         let _gate = app
             .operation_lock
-            .lock()
+            .write()
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         let _panic_seal = app.store.panic_guard();
         if app.store.state() != "sealed" || app.store.epoch() != epoch {
@@ -235,7 +235,10 @@ async fn seal(State(control): State<Control>, body: axum::body::Bytes) -> Respon
     let task = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         // A poisoned worker gate must never prevent key removal.
-        let _gate = app.operation_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let _gate = app
+            .operation_lock
+            .write()
+            .unwrap_or_else(|p| p.into_inner());
         app.store.finish_seal();
         app.store.audit(&json!({"timestamp":now(),"plane":"operator","operation":"seal","state":app.store.state()})).map_err(|_|StatusCode::SERVICE_UNAVAILABLE)?;
         Ok::<serde_json::Value, StatusCode>(state(&app))
@@ -249,7 +252,7 @@ async fn seal(State(control): State<Control>, body: axum::body::Bytes) -> Respon
 pub async fn shutdown(app: Arc<App>) {
     app.store.begin_shutdown();
     let _=tokio::task::spawn_blocking(move || {
-        let _gate=app.operation_lock.lock().unwrap_or_else(|p|p.into_inner());
+        let _gate=app.operation_lock.write().unwrap_or_else(|p|p.into_inner());
         app.store.finish_seal();
         if app.store.audit(&json!({"timestamp":now(),"plane":"operator","operation":"shutdown","state":"key_cleared"})).is_err() {eprintln!("shutdown audit persistence failed after key removal");}
     }).await;

@@ -64,7 +64,7 @@ fn app(path: &std::path::Path, registry: Registry) -> axum::Router {
         principals,
         capacity: Arc::new(tokio::sync::Semaphore::new(32)),
         http_capacity: Arc::new(tokio::sync::Semaphore::new(32)),
-        operation_lock: Mutex::new(()),
+        operation_lock: Default::default(),
     }))
 }
 fn fixture() -> (tempfile::TempDir, axum::Router) {
@@ -598,7 +598,7 @@ async fn privacy_tenant_policy_cannot_select_general_profiles_or_request_policy_
         principals: vec![principal],
         capacity: Arc::new(tokio::sync::Semaphore::new(32)),
         http_capacity: Arc::new(tokio::sync::Semaphore::new(32)),
-        operation_lock: Mutex::new(()),
+        operation_lock: Default::default(),
     }));
     assert_eq!(
         call(

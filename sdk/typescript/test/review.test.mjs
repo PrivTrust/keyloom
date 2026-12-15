@@ -150,3 +150,36 @@ test("overall request deadline reports timeout, including after headers", async 
     }
   }
 });
+
+test("close cancels active and queued mutations without sending queued requests", async () => {
+  let requests = 0;
+  let client;
+  const server = createServer((req, res) => {
+    requests++;
+    if (requests === 8) client.close();
+    if (requests > 8) res.end('{"api_version":"v1"}');
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  client = new Client("http://127.0.0.1:" + server.address().port, {
+    token: "fixture",
+    allowInsecureHttp: true,
+    timeoutMs: 3000,
+  });
+  try {
+    const results = await Promise.allSettled(
+      Array.from({ length: 12 }, () => client.createKey("test")),
+    );
+    for (const result of results) {
+      assert.equal(result.status, "rejected");
+      assert.ok(result.reason instanceof APIError);
+      assert.equal(result.reason.code, "canceled");
+    }
+    assert.equal(requests, 8, "queued mutations must never reach the server");
+    client.close();
+    await assert.rejects(client.createKey("test"), (e) => e.code === "canceled");
+  } finally {
+    client.close();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

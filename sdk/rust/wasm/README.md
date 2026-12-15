@@ -78,3 +78,5 @@ The Node tests execute the generated WASM and golden vectors, check tamper rejec
 All binary WASM inputs must be `Uint8Array`; Node `Buffer` also satisfies this type. `ArrayBuffer`, strings, other typed arrays and missing inputs are rejected with a JavaScript `Error`, rather than coerced into empty or zero bytes. Use `new Uint8Array(await file.arrayBuffer())` or `TextEncoder`. Browser-client document helpers normalize WASM failures to `ProtocolError`. Decryption requires an explicit expected AAD byte array before any decapsulation request.
 
 The library dependency permits compatible wasm-bindgen updates. This repository’s lockfile and CLI guard pin its reproducible build to 0.2.130; downstream WASM applications must match their CLI to their own resolved lockfile.
+
+For responsive large-document processing, initialize the module and browser client in a Web Worker. See [concurrency and async integration](../../async.md) for ownership, backpressure and cancellation limits.

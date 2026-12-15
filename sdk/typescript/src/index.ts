@@ -465,6 +465,7 @@ export class Client {
   #options: ClientOptions;
   #agent: http.Agent | https.Agent;
   #closed = false;
+  #requests = new Map<http.ClientRequest, () => void>();
   constructor(baseUrl: string, options: ClientOptions) {
     const u = new URL(baseUrl);
     need(
@@ -505,6 +506,8 @@ export class Client {
   }
   close(): void {
     this.#closed = true;
+    for (const cancel of this.#requests.values()) cancel();
+    this.#requests.clear();
     this.#agent.destroy();
   }
   private request<T extends Response = Response>(
@@ -575,11 +578,18 @@ export class Client {
           });
         },
       );
+      this.#requests.set(req, () => {
+        reject(new APIError(0, "canceled"));
+        req.destroy();
+      });
       const timer = setTimeout(() => {
         reject(new APIError(0, "timeout"));
         req.destroy();
       }, this.#options.timeoutMs ?? 30000);
-      req.on("close", () => clearTimeout(timer));
+      req.on("close", () => {
+        clearTimeout(timer);
+        this.#requests.delete(req);
+      });
       req.on("error", (error: NodeJS.ErrnoException) => {
         const code = error.code ?? "";
         const kind = this.#closed

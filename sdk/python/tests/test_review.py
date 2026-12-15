@@ -357,3 +357,55 @@ class ReviewTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join()
+
+    def test_close_wakes_stalled_connects_and_capacity_waiters(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        release = threading.Event()
+        started = threading.Event()
+        lock = threading.Lock()
+        count = 0
+        sent = []
+
+        class Connection:
+            sock = None
+
+            def connect(self):
+                nonlocal count
+                with lock:
+                    count += 1
+                    if count == 8:
+                        started.set()
+                release.wait(5)
+                self.sock = socket.socket()
+
+            def request(self, *args, **kwargs):
+                sent.append(True)
+
+            def close(self):
+                if self.sock:
+                    self.sock.close()
+
+        with Client("https://example.test", token="fixture", timeout=30) as client:
+            client._make_connection = lambda remaining: Connection()
+            with ThreadPoolExecutor(max_workers=9) as executor:
+                calls = [executor.submit(client.profiles) for _ in range(9)]
+                try:
+                    self.assertTrue(started.wait(2))
+                    client.close()
+                    for call in calls:
+                        with self.assertRaises(APIError) as error:
+                            call.result(timeout=1)
+                        self.assertEqual(error.exception.code, "canceled")
+                    # A blocked resolver must keep its capacity reservation even
+                    # after its caller is canceled, until the worker exits.
+                    with client._pool_lock:
+                        self.assertEqual(client._inflight, 8)
+                finally:
+                    release.set()
+            with client._pool_lock:
+                self.assertTrue(
+                    client._pool_lock.wait_for(lambda: client._inflight == 0, 2)
+                )
+            self.assertEqual(sent, [])
+            client.close()

@@ -218,7 +218,7 @@ fn run() -> Result<(), &'static str> {
         principals,
         http_capacity: Arc::new(tokio::sync::Semaphore::new(config.max_inflight)),
         capacity: Arc::new(tokio::sync::Semaphore::new(config.max_inflight)),
-        operation_lock: Mutex::new(()),
+        operation_lock: Default::default(),
     });
     let (listener, _api_cleanup) = bind(&config.socket)?;
     let (operator_listener, _operator_cleanup) = bind(&config.operator_socket)?;
