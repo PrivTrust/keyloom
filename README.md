@@ -2,7 +2,7 @@
 
 **Crypto agility for a changing world.**
 
-Keyloom is a PriveTrust project that helps organizations adopt, operate and migrate cryptography through a consistent API and customer SDKs. Its goal is to make secure cryptographic choices easier to introduce and easier to change as algorithms, standards and application needs evolve.
+Keyloom is a Privtrust project that helps organizations adopt, operate and migrate cryptography through a consistent API and customer SDKs. Its goal is to make secure cryptographic choices easier to introduce and easier to change as algorithms, standards and application needs evolve.
 
 In the AI era, organizations are creating and exchanging more sensitive information while planning for evolving threats, including quantum computing. Cryptography needs a lifecycle: selecting appropriate algorithms, protecting keys, updating policies and migrating applications without repeatedly rebuilding integrations. Keyloom brings these concerns together through named cryptographic profiles, explicit key lifecycle controls and a hardened service runtime.
 
@@ -149,7 +149,7 @@ Use the [SDK quickstarts](sdk/README.md) to connect. Development mode is for loc
 docker build -t pqc-service:local .
 ```
 
-Before starting the supplied Compose deployment, provision its configuration, credentials and socket/storage directories with the required ownership and permissions. The development initializer's layout is not a production provisioning procedure. Follow the [security](docs/security.md) and [operator](docs/sealing.md) guides, then start:
+Before starting the supplied Compose deployment, provision its configuration, credentials and socket/storage directories with the required ownership and permissions. The development initializer's layout is not a production provisioning procedure. Follow the [Compose provisioning and permissions](docs/sealing.md#compose-provisioning-and-permissions) instructions and [security guide](docs/security.md), then start:
 
 ```sh
 docker compose -f deploy/compose.yaml up -d

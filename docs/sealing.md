@@ -4,6 +4,26 @@ The production server now **starts sealed on every process start**, including af
 
 Authentication tokens are still loaded at startup so the server can authenticate customers and operators. These are distinct from the storage wrapping key and customer private keys.
 
+## Compose provisioning and permissions
+
+Before starting [the supplied Compose deployment](../deploy/compose.yaml), provision the following host paths relative to the repository root. The container runs as UID/GID **65532:65532**; configuration and token files must be readable by that identity, and data/socket directories must be writable by it.
+
+| Host path | Container path | Ownership and mode |
+| --- | --- | --- |
+| `local/config.json` | `/config/service.json` (read-only) | UID/GID 65532:65532, file mode 0600 |
+| `local/secrets/` | Not mounted as a directory | UID/GID 65532:65532, directory mode 0700 |
+| `local/secrets/client-token` | `/secrets/client-token` (read-only) | UID/GID 65532:65532, file mode 0600 |
+| `local/secrets/operator-token` | `/secrets/operator-token` (read-only) | UID/GID 65532:65532, file mode 0600 |
+| `local/data/` | `/data` (read/write) | UID/GID 65532:65532, directory mode 0700 |
+| `local/run/` | `/run/pqc` (read/write) | UID/GID 65532:65532, directory mode 0700 |
+| `local/operator-run/` | `/run/pqc-admin` (read/write) | UID/GID 65532:65532, directory mode 0700 |
+
+Use the equivalent mapped host ownership when Docker user namespaces or rootless mode remap container IDs. Configure the service with container-visible paths, and ensure parent directories permit the required access. Existing database and lock files must also be writable by UID 65532; use mode 0600 for stored files. Both sockets are created with mode 0600. Keep the operator directory private and disjoint from the customer socket directory, and do not expose it to a customer gateway.
+
+The wrapping-key file stays **outside all service mounts**. It belongs to the trusted operator/custody identity, with mode 0600 or 0400, rather than needing service ownership. The host-side operator configuration and credential files must likewise be accessible only to the trusted operator. See [wrapping-key custody and first initialization](#wrapping-key-custody-and-first-initialization) for key format and recovery requirements, and [operator CLI](#operator-cli) for host-visible socket paths.
+
+The development initializer is not production provisioning: use independently generated production credentials and an approved wrapping-key custody/recovery procedure.
+
 ## Separate local control plane
 
 The service binds two local Unix sockets, neither a TCP port:
@@ -36,6 +56,8 @@ The server no longer reads a wrapping-key file automatically. Its optional legac
 The supplied Compose template mounts individual **client/operator token files**, not the entire `local/secrets` directory. It intentionally does **not** mount `local/secrets/wrapping-key`. The key stays with the operator's protected key custody/recovery mechanism, outside the service's image and mounted storage. For production, use the approved independently protected provisioning/escrow procedure; the initializer's local file layout is development material, not an approved key-custody system. Do not leave a plaintext wrapping-key file accessible inside a sealed container.
 
 On a new empty database, status reports `initialized: false`. The first unseal must explicitly pass `initialize: true`. This installs the authenticated wrapping-key check under the supplied fresh, securely generated 32-byte key. Ordinary unseal does not initialize an empty store implicitly. An initialized store rejects `initialize: true`; it never overwrites the existing key check. A wrong key fails authentication and leaves private access sealed. A failed completion audit can leave a newly initialized store sealed; retain that wrapping key, inspect status, and retry normal unseal after repairing the audit failure.
+
+The file supplied to `pqc-control unseal` must contain **exactly 32 raw bytes**, not a hexadecimal or base64 string and not a password; do not append a newline. The CLI base64-encodes those bytes for the operator API. Keep the wrapping key and its recovery copies separately protected from database storage and backups. **Losing the wrapping key and every recovery copy permanently loses access to the stored encrypted key material; a database backup alone cannot recover it.** Test the approved recovery procedure before relying on a deployment. See [backup and recovery](security.md#backup-recovery-and-deletion).
 
 Initialization is not key generation by the server: the operator must supply appropriately generated wrapping material. No password-based wrapping-key derivation, threshold shares, Shamir reconstruction, quorum, automatic remote KMS, HSM backend, or auto-unseal provider is implemented. This is a single operator credential plus separately held wrapping key, not a claim of multi-person control or a Vault-compatible protocol.
 
