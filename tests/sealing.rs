@@ -109,7 +109,7 @@ async fn create(data: &Router) -> Value {
         CLIENT,
         "POST",
         "/v1/keys",
-        json!({"profile_id":"encryption-standard"}),
+        json!({"profile_id":"encryption-aes-sha384"}),
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{v}");
@@ -297,7 +297,7 @@ async fn reseal_rejects_new_requests_and_waits_for_active_private_work() {
             CLIENT,
             "POST",
             "/v1/keys",
-            json!({"profile_id":"encryption-standard"})
+            json!({"profile_id":"encryption-aes-sha384"})
         )
         .await
         .0,

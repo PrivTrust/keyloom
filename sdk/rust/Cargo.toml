@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
+chacha20poly1305 = "0.10"
 base64 = "0.22"
 getrandom = "0.2"
 hkdf = "0.12"

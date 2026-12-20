@@ -29,6 +29,12 @@ public class ClientTest {
     return HexFormat.of().parseHex(s);
   }
 
+  static JsonArray encryptionCases() throws Exception {
+    JsonArray all = cases("local-aes-v1.json");
+    all.addAll(cases("local-chacha20poly1305-v1.json"));
+    return all;
+  }
+
   @Test
   public void vectors() throws Exception {
     for (JsonElement e : cases("digest-envelope-v1.json")) {
@@ -48,7 +54,7 @@ public class ClientTest {
               hex(s(c, "salt_hex")),
               hex(s(c, "info_hex"))));
     }
-    for (JsonElement e : cases("local-aes-v1.json")) {
+    for (JsonElement e : encryptionCases()) {
       JsonObject c = e.getAsJsonObject(),
           key = c.getAsJsonObject("key"),
           exchange = c.getAsJsonObject("exchange"),
@@ -63,6 +69,12 @@ public class ClientTest {
           "private".getBytes(),
           Client.decryptLocal(key, exchange, generated, "context".getBytes()));
       assertNotEquals(s(packet, "salt"), s(generated, "salt"));
+      JsonObject empty = Client.encryptLocal(key, exchange, new byte[0], new byte[0]);
+      assertEquals(16, Client.decode64(s(empty, "ciphertext"), -1).length);
+      assertArrayEquals(new byte[0], Client.decryptLocal(key, exchange, empty, new byte[0]));
+      JsonObject swapped = packet.deepCopy();
+      swapped.addProperty("format", s(packet, "format").equals("keyloom-local-aes-v1") ? "keyloom-local-chacha20poly1305-v1" : "keyloom-local-aes-v1");
+      assertThrows(Client.ProtocolException.class, () -> Client.decryptLocal(key, exchange, swapped, Client.decode64(s(packet, "aad"), -1)));
       for (String field : List.of("salt", "nonce", "aad", "kem_ciphertext", "ciphertext")) {
         JsonObject bad = packet.deepCopy();
         byte[] raw = Client.decode64(s(bad, field), -1);
@@ -156,11 +168,13 @@ public class ClientTest {
             "packet" + n,
             c.encryptDocument(cfg.getAsJsonObject("enc" + n), doc, "customer=private".getBytes()));
       }
+      result.add("packetchacha", c.encryptDocument(cfg.getAsJsonObject("encchacha"), doc, "customer=private".getBytes()));
+      result.add("packetchacha512", c.encryptDocument(cfg.getAsJsonObject("encchacha512"), doc, "customer=private".getBytes()));
       Files.writeString(output.resolve("java.json"), result.toString());
       assertEquals("v1", s(c.profiles(), "api_version"));
       JsonObject registered =
           c.registerPublic(
-              "customer-encryption-sha512",
+              "customer-encryption-chacha20-poly1305-sha512",
               1L,
               Client.decode64(cfg.getAsJsonArray("public_keys").get(4).getAsString(), 1568),
               null);
@@ -189,8 +203,8 @@ public class ClientTest {
           raw.verifyMessage(s(mk, "key_id"), mb, Client.decode64(s(ms, "signature"), 4627))
               .get("valid")
               .getAsBoolean());
-      JsonObject temp = c.createKey("encryption-standard", 1L),
-          rot = c.rotateKey(s(temp, "key_id"), "encryption-sha512", 1L);
+      JsonObject temp = c.createKey("encryption-aes-sha384", 1L),
+          rot = c.rotateKey(s(temp, "key_id"), "encryption-aes-sha512", 1L);
       c.disableKey(s(temp, "key_id"));
       c.deleteKey(s(temp, "key_id"));
       assertEquals(1, c.getKey(s(rot, "key_id")).get("profile_revision").getAsInt());
@@ -198,6 +212,8 @@ public class ClientTest {
       try (var paths = Files.list(output)) {
         for (Path path : paths.filter(p -> p.toString().endsWith(".json")).toList()) {
           JsonObject result = load(path);
+          assertArrayEquals(doc, c.decryptDocument(cfg.getAsJsonObject("encchacha512"), result.getAsJsonObject("packetchacha512"), "customer=private".getBytes()));
+          assertArrayEquals(doc, c.decryptDocument(cfg.getAsJsonObject("encchacha"), result.getAsJsonObject("packetchacha"), "customer=private".getBytes()));
           for (String n : List.of("384", "512")) {
             assertTrue(
                 c.verifyDocument(

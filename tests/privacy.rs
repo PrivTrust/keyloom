@@ -838,3 +838,17 @@ async fn profile_name_is_opaque_and_does_not_select_algorithms_by_string_matchin
     );
     assert!(duplicate.validate().is_err());
 }
+
+#[tokio::test]
+async fn profile_discovery_distinguishes_plaintext_from_digest_and_kem_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(&dir.path().join("keys.sqlite"), registry());
+    let (status, response) = call(&app, TOKEN, "GET", "/v1/profiles", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    for entry in response["catalog"].as_array().unwrap() {
+        let profile = &entry["profile"];
+        let expected = profile["id"] == "document-signing";
+        assert_eq!(entry["document_plaintext_received"], expected);
+        assert!(profile.get("document_plaintext_received").is_none());
+    }
+}

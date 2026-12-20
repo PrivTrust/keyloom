@@ -1,7 +1,7 @@
 use crate::{
     concurrency::OperationGate,
     crypto, digest,
-    profile::{crypto_operation, Algorithm, DataPolicy, KeyCustody, Registry},
+    profile::{crypto_operation, DataPolicy, KeyCustody, Registry},
     store::{KeyMetadata, Store},
 };
 use axum::{
@@ -45,12 +45,30 @@ pub struct App {
     pub operation_lock: OperationGate,
 }
 pub fn router(app: Arc<App>) -> Router {
+    // Scale specialized limits with configured providers, within the global ceiling.
+    let encoded_limit = |bytes: usize| (bytes.div_ceil(3) * 4 + 1024).clamp(8192, 100_000);
+    let registration_limit = app
+        .registry
+        .profiles
+        .iter()
+        .filter(|p| p.algorithm.is_kem())
+        .map(|p| encoded_limit(p.algorithm.descriptor().public_key_bytes))
+        .max()
+        .unwrap_or(8192);
+    let signature_limit = app
+        .registry
+        .profiles
+        .iter()
+        .filter_map(|p| p.algorithm.descriptor().signature_bytes)
+        .map(encoded_limit)
+        .max()
+        .unwrap_or(8192);
     Router::new()
         .route("/v1/profiles", get(profiles))
         .route("/v1/keys", post(create))
         .route(
             "/v1/keys/register-public",
-            post(register_public).layer(DefaultBodyLimit::max(8192)),
+            post(register_public).layer(DefaultBodyLimit::max(registration_limit)),
         )
         .route(
             "/v1/keys/{id}/sign-digest",
@@ -58,7 +76,7 @@ pub fn router(app: Arc<App>) -> Router {
         )
         .route(
             "/v1/keys/{id}/verify-digest",
-            post(verify_digest).layer(DefaultBodyLimit::max(8192)),
+            post(verify_digest).layer(DefaultBodyLimit::max(signature_limit)),
         )
         .route("/v1/keys/{id}", get(public_key).delete(delete))
         .route("/v1/keys/{id}/sign", post(sign))
@@ -357,7 +375,12 @@ fn key(
     if !authorized(p, operation, &r.metadata.profile.id) {
         return Err(StatusCode::FORBIDDEN);
     }
-    if crypto_operation(operation) && !r.metadata.profile.algorithm.is_cnsa2() {
+    if crypto_operation(operation)
+        && !app
+            .registry
+            .security_policy
+            .allows(&r.metadata.profile.algorithm)
+    {
         return Err(StatusCode::FORBIDDEN);
     }
     if r.disabled
@@ -391,14 +414,29 @@ fn metadata(m: &KeyMetadata, disabled: bool) -> Value {
     };
     json!({"api_version":"v1","key_id":m.id,"key_version":1,"profile_id":profile.id,"profile_revision":profile.revision,"profile_configuration":profile,"algorithm":profile.algorithm,"public_key":B64.encode(&m.public_key),"public_key_fingerprint_sha384":hex(&Sha384::digest(&m.public_key)),"context":profile.context,"created_at":m.created_at,"disabled":disabled,"replaces":m.replaces,
         "data_policy":profile.effective_data_policy(),"key_custody":profile.effective_key_custody(),"digest_algorithm":profile.digest_algorithm,"signature_format":signing_format,"encryption_parameters":profile.encryption_parameters(),
-        "data_handling":{"plaintext_accepted_for_signing":profile.effective_data_policy()==DataPolicy::ServerMessage,"bulk_data_encryption":"customer-side-only","service_holds_private_key":profile.effective_key_custody()==KeyCustody::Service,"service_can_decapsulate":profile.algorithm==Algorithm::MlKem1024 && profile.effective_key_custody()==KeyCustody::Service,"server_encapsulation_exposes_shared_secret_to_service":profile.algorithm==Algorithm::MlKem1024}})
+        "data_handling":{"plaintext_accepted_for_signing":profile.effective_data_policy()==DataPolicy::ServerMessage,"bulk_data_encryption":"customer-side-only","service_holds_private_key":profile.effective_key_custody()==KeyCustody::Service,"service_can_decapsulate":profile.algorithm.is_kem() && profile.effective_key_custody()==KeyCustody::Service,"server_encapsulation_exposes_shared_secret_to_service":profile.algorithm.is_kem()}})
 }
 
 async fn profiles(
     State(app): State<Arc<App>>,
     axum::Extension(c): axum::Extension<Caller>,
 ) -> Response {
-    work(app,c,"profiles",None,|a,p| Ok(json!({"api_version":"v1","security_policy":"cnsa-2.0-algorithms","module_validation":"not-established","profiles":a.registry.profiles.iter().filter(|v|p.profiles.contains(&v.id) && v.algorithm.is_cnsa2()).collect::<Vec<_>>(),"archived_profiles":a.registry.profiles.iter().filter(|v|p.profiles.contains(&v.id) && !v.algorithm.is_cnsa2()).collect::<Vec<_>>(),"active":a.registry.active.iter().filter(|(id,_)|p.profiles.contains(*id)).collect::<std::collections::BTreeMap<_,_>>()}))).await
+    work(app, c, "profiles", None, |a, p| {
+        let visible: Vec<_> = a.registry.profiles.iter().filter(|v| p.profiles.contains(&v.id)).collect();
+        let catalog: Vec<_> = visible.iter().map(|v| json!({
+            "profile": v, "description": v.description(),
+            "usage_guidance": a.registry.guidance_for(v),
+            "document_plaintext_received": v.permits("sign") || v.permits("verify"),
+            "capabilities": v.algorithm.descriptor(),
+            "available": a.registry.security_policy.allows(&v.algorithm),
+            "active": a.registry.active.get(&v.id) == Some(&v.revision)
+        })).collect();
+        Ok(json!({"api_version":"v1", "security_policy":a.registry.security_policy,
+            "module_validation":"not-established", "catalog":catalog,
+            "profiles":visible.iter().filter(|v| a.registry.security_policy.allows(&v.algorithm)).collect::<Vec<_>>(),
+            "archived_profiles":visible.iter().filter(|v| !a.registry.security_policy.allows(&v.algorithm)).collect::<Vec<_>>(),
+            "active":a.registry.active.iter().filter(|(id,_)|p.profiles.contains(*id)).collect::<std::collections::BTreeMap<_,_>>() }))
+    }).await
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -549,7 +587,7 @@ async fn sign(
     Path(id): Path<String>,
     Json(req): Json<Message>,
 ) -> Response {
-    work(a,c,"sign",Some(id.clone()),move |a,p| { let r=key(a,p,&id,"sign")?; if r.metadata.profile.algorithm!=Algorithm::MlDsa87 {return Err(StatusCode::BAD_REQUEST)} let msg=purpose_message(&req.message,&r.metadata.profile)?; let sig=internal(crypto::sign(&r.secret,&msg,r.metadata.profile.context.as_bytes()))?; Ok(json!({"api_version":"v1","key_id":id,"profile_revision":r.metadata.profile.revision,"signature":B64.encode(sig)})) }).await
+    work(a,c,"sign",Some(id.clone()),move |a,p| { let r=key(a,p,&id,"sign")?; if r.metadata.profile.algorithm.is_kem() {return Err(StatusCode::BAD_REQUEST)} let msg=purpose_message(&req.message,&r.metadata.profile)?; let sig=internal(crypto::sign_for(&r.metadata.profile.algorithm, &r.secret,&msg,r.metadata.profile.context.as_bytes()))?; Ok(json!({"api_version":"v1","key_id":id,"profile_revision":r.metadata.profile.revision,"signature":B64.encode(sig)})) }).await
 }
 async fn verify(
     State(a): State<Arc<App>>,
@@ -559,12 +597,13 @@ async fn verify(
 ) -> Response {
     work(a, c, "verify", Some(id.clone()), move |a, p| {
         let r = key(a, p, &id, "verify")?;
-        if r.metadata.profile.algorithm != Algorithm::MlDsa87 {
+        if r.metadata.profile.algorithm.is_kem() {
             return Err(StatusCode::BAD_REQUEST);
         }
         let msg = purpose_message(&req.message, &r.metadata.profile)?;
         let sig = decode(&req.signature)?;
-        let valid = crypto::verify(
+        let valid = crypto::verify_for(
+            &r.metadata.profile.algorithm,
             &r.metadata.public_key,
             &msg,
             &sig,
@@ -590,10 +629,10 @@ async fn encapsulate(
 
     work(a, c, "encapsulate", Some(id.clone()), move |a, p| {
         let r = key(a, p, &id, "encapsulate")?;
-        if r.metadata.profile.algorithm != Algorithm::MlKem1024 {
+        if !r.metadata.profile.algorithm.is_kem() {
             return Err(StatusCode::BAD_REQUEST);
         }
-        let (ct, ss) = internal(crypto::encapsulate(&r.metadata.public_key))?;
+        let (ct, ss) = internal(crypto::encapsulate_for(&r.metadata.profile.algorithm, &r.metadata.public_key))?;
         Ok(json!({"api_version":"v1","key_id":id,"profile_id":r.metadata.profile.id,"profile_revision":r.metadata.profile.revision,"profile_configuration":r.metadata.profile,"encryption_parameters":r.metadata.profile.encryption_parameters(),"ciphertext":B64.encode(ct),"shared_secret":B64.encode(&*ss)}))
     })
     .await
@@ -606,14 +645,14 @@ async fn decapsulate(
 ) -> Response {
     work(a, c, "decapsulate", Some(id.clone()), move |a, p| {
         let r = key(a, p, &id, "decapsulate")?;
-        if r.metadata.profile.algorithm != Algorithm::MlKem1024 {
+        if !r.metadata.profile.algorithm.is_kem() {
             return Err(StatusCode::BAD_REQUEST);
         }
         let ct = decode(&req.ciphertext)?;
-        if ct.len() != crypto::KEM_CIPHERTEXT_BYTES {
+        if Some(ct.len()) != r.metadata.profile.algorithm.descriptor().ciphertext_bytes {
             return Err(StatusCode::BAD_REQUEST);
         }
-        let ss = internal(crypto::decapsulate(&r.secret, &ct))?;
+        let ss = internal(crypto::decapsulate_for(&r.metadata.profile.algorithm, &r.secret, &ct))?;
         Ok(json!({"api_version":"v1","key_id":id,"profile_id":r.metadata.profile.id,"profile_revision":r.metadata.profile.revision,"profile_configuration":r.metadata.profile,"encryption_parameters":r.metadata.profile.encryption_parameters(),"shared_secret":B64.encode(&*ss)}))
     })
     .await
@@ -646,7 +685,7 @@ async fn register_public(
                 .resolve(&req.profile_id, req.profile_revision)
                 .ok_or(StatusCode::BAD_REQUEST)?
                 .clone();
-            if profile.algorithm != Algorithm::MlKem1024
+            if !profile.algorithm.is_kem()
                 || profile.effective_key_custody() != KeyCustody::Customer
             {
                 return Err(StatusCode::BAD_REQUEST);
@@ -657,11 +696,14 @@ async fn register_public(
                 }
                 key(a, p, id, "rotate")?;
             }
-            if req.public_key.len() > 2092 {
+            if req.public_key.len()
+                > profile.algorithm.descriptor().public_key_bytes.div_ceil(3) * 4
+            {
                 return Err(StatusCode::BAD_REQUEST);
             }
             let public_key = decode(&req.public_key)?;
-            crypto::validate_kem_public(&public_key).map_err(|_| StatusCode::BAD_REQUEST)?;
+            crypto::validate_public_for(&profile.algorithm, &public_key)
+                .map_err(|_| StatusCode::BAD_REQUEST)?;
             let m = KeyMetadata {
                 id: hex(&internal(crypto::random::<16>())?),
                 tenant: p.tenant.clone(),
@@ -714,7 +756,7 @@ async fn sign_digest(
     work(a,c,"sign-digest",Some(id.clone()),move |a,p| {
         let r=key(a,p,&id,"sign-digest")?;
         let DigestInput{digest:value,signing_input:input}=digest_input(&r,&req.digest)?;
-        let signature=internal(crypto::sign(&r.secret,&input,r.metadata.profile.context.as_bytes()))?;
+        let signature=internal(crypto::sign_for(&r.metadata.profile.algorithm, &r.secret,&input,r.metadata.profile.context.as_bytes()))?;
         Ok(json!({"api_version":"v1","key_id":id,"profile_id":r.metadata.profile.id,"profile_revision":r.metadata.profile.revision,"profile_configuration":r.metadata.profile,"algorithm":r.metadata.profile.algorithm,"signature_format":digest::FORMAT,"digest_algorithm":r.metadata.profile.digest_algorithm,"digest":B64.encode(&*value),"signing_input":B64.encode(&*input),"signature":B64.encode(signature)}))
     }).await
 }
@@ -727,9 +769,9 @@ async fn verify_digest(
     work(a,c,"verify-digest",Some(id.clone()),move |a,p| {
         let r=key(a,p,&id,"verify-digest")?;
         let DigestInput{signing_input:input,..}=digest_input(&r,&req.digest)?;
-        if req.signature.len()>6172 {return Err(StatusCode::BAD_REQUEST);}
+        if req.signature.len() > r.metadata.profile.algorithm.descriptor().signature_bytes.unwrap_or(0).div_ceil(3) * 4 {return Err(StatusCode::BAD_REQUEST);}
         let signature=decode(&req.signature)?;
-        let valid=crypto::verify(&r.metadata.public_key,&input,&signature,r.metadata.profile.context.as_bytes()).map_err(|_|StatusCode::BAD_REQUEST)?;
+        let valid=crypto::verify_for(&r.metadata.profile.algorithm, &r.metadata.public_key,&input,&signature,r.metadata.profile.context.as_bytes()).map_err(|_|StatusCode::BAD_REQUEST)?;
         Ok(json!({"api_version":"v1","key_id":id,"profile_id":r.metadata.profile.id,"profile_revision":r.metadata.profile.revision,"profile_configuration":r.metadata.profile,"signature_format":digest::FORMAT,"valid":valid}))
     }).await
 }

@@ -120,12 +120,12 @@ def validate_key(key, policy):
             require(p["algorithm"] == "ml-kem-1024")
             require(
                 suite["kdf"] in ("hkdf-sha384", "hkdf-sha512")
-                and suite["cipher"] == "aes-256-gcm"
+                and suite["cipher"] in ("aes-256-gcm", "chacha20-poly1305")
             )
             expected = dict(
                 kem="ml-kem-1024",
                 kdf=suite["kdf"],
-                cipher="aes-256-gcm",
+                cipher=suite["cipher"],
                 key_bytes=32,
                 hkdf_salt_bytes=32,
                 nonce_bytes=12,
@@ -214,6 +214,23 @@ def derive_key(kdf, secret, salt, info):
     return hmac.new(prk, info + b"\1", digest).digest()[:32]
 
 
+def local_format(cipher):
+    formats = {
+        "aes-256-gcm": ("keyloom-local-aes-v1", b"KEYLOOM-LOCAL-AES\0\1"),
+        "chacha20-poly1305": ("keyloom-local-chacha20poly1305-v1", b"KEYLOOM-LOCAL-CHACHA20POLY1305\0\1"),
+    }
+    require(cipher in formats)
+    return formats[cipher]
+
+
+def local_cipher(key, object_key):
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
+
+    cipher = key["encryption_parameters"]["cipher"]
+    local_format(cipher)  # Reject unsupported choices before selecting a primitive.
+    return (AESGCM if cipher == "aes-256-gcm" else ChaCha20Poly1305)(object_key)
+
+
 def encryption_header(key, packet):
     p = validate_key(key, "local-encryption")
     require(
@@ -231,13 +248,13 @@ def encryption_header(key, packet):
             "ciphertext",
         }
     )
-    require(packet["format"] == "keyloom-local-aes-v1")
+    require(packet["format"] == local_format(p["encryption_suite"]["cipher"])[0])
     require(
         all(packet[k] == key[k] for k in ("key_id", "profile_id", "profile_revision"))
     )
     require(packet["kdf"] == p["encryption_suite"]["kdf"])
     return (
-        b"KEYLOOM-LOCAL-AES\0\1"
+        local_format(p["encryption_suite"]["cipher"])[1]
         + lp("v1")
         + lp(key["key_id"])
         + lp(p["id"])
@@ -245,7 +262,7 @@ def encryption_header(key, packet):
         + lp(p["context"])
         + lp("ml-kem-1024")
         + lp(packet["kdf"])
-        + lp("aes-256-gcm")
+        + lp(p["encryption_suite"]["cipher"])
         + lp(decode64(packet["kem_ciphertext"], 1568))
         + lp(decode64(packet["salt"], 32))
         + lp(decode64(packet["nonce"], 12))
@@ -258,7 +275,6 @@ MAX_OBJECT_BYTES = 16 * 1024 * 1024
 
 def encrypt_local(key, exchange, plaintext, aad=b""):
     """No network I/O. Returns a provisional v1 local packet; persist it locally."""
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
     validate_key(key, "local-encryption")
     match_operation(key, exchange)
@@ -270,7 +286,7 @@ def encrypt_local(key, exchange, plaintext, aad=b""):
     require(len(plaintext) <= MAX_OBJECT_BYTES and len(aad) <= 65535)
     secret = decode64(exchange.get("shared_secret"), 32)
     packet = dict(
-        format="keyloom-local-aes-v1",
+        format=local_format(key["encryption_parameters"]["cipher"])[0],
         key_id=key["key_id"],
         profile_id=key["profile_id"],
         profile_revision=key["profile_revision"],
@@ -282,9 +298,9 @@ def encrypt_local(key, exchange, plaintext, aad=b""):
         ciphertext="",
     )
     header = encryption_header(key, packet)
-    aes_key = derive_key(packet["kdf"], secret, decode64(packet["salt"]), header)
+    object_key = derive_key(packet["kdf"], secret, decode64(packet["salt"]), header)
     packet["ciphertext"] = b64(
-        AESGCM(aes_key).encrypt(decode64(packet["nonce"]), plaintext, header)
+        local_cipher(key, object_key).encrypt(decode64(packet["nonce"]), plaintext, header)
     )
     return packet
 
@@ -292,7 +308,6 @@ def encrypt_local(key, exchange, plaintext, aad=b""):
 def decrypt_local(key, exchange, packet, expected_aad):
     """No network I/O. Fails authentication if any bound metadata changes."""
     from cryptography.exceptions import InvalidTag
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
     check_expected_aad(key, packet, expected_aad)
     header = encryption_header(key, packet)
@@ -304,13 +319,13 @@ def decrypt_local(key, exchange, packet, expected_aad):
     )
     ciphertext = decode64(packet["ciphertext"])
     require(16 <= len(ciphertext) <= MAX_OBJECT_BYTES + 16)
-    aes_key = derive_key(
+    object_key = derive_key(
         packet["kdf"],
         decode64(exchange.get("shared_secret"), 32),
         decode64(packet["salt"]),
         header,
     )
     try:
-        return AESGCM(aes_key).decrypt(decode64(packet["nonce"]), ciphertext, header)
+        return local_cipher(key, object_key).decrypt(decode64(packet["nonce"]), ciphertext, header)
     except InvalidTag:
         raise ProtocolError("decryption authentication failed") from None

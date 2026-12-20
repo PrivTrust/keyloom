@@ -1,6 +1,6 @@
 //! A versioned, purpose-bound application signing format using pure ML-DSA.
 //! This is not FIPS 204 HashML-DSA. SDKs must independently reconstruct these bytes.
-use crate::profile::{Algorithm, DataPolicy, Profile};
+use crate::profile::{DataPolicy, Profile};
 pub const FORMAT: &str = "pqc-digest-envelope-v1";
 const DOMAIN: &[u8] = b"PQC-DIGEST-SIGNATURE\0\x01";
 fn field(out: &mut Vec<u8>, value: &[u8]) -> Result<(), &'static str> {
@@ -17,7 +17,8 @@ pub fn signing_input(
     key_id: &str,
     digest: &[u8],
 ) -> Result<Vec<u8>, &'static str> {
-    if profile.algorithm != Algorithm::MlDsa87
+    if profile.algorithm.is_kem()
+        || !profile.algorithm.descriptor().implemented
         || profile.effective_data_policy() != DataPolicy::DigestOnly
     {
         return Err("not a digest signing profile");
@@ -31,7 +32,11 @@ pub fn signing_input(
         return Err("invalid digest or key identifier");
     }
     let mut out = DOMAIN.to_vec();
-    for value in [b"v1".as_slice(), b"ml-dsa-87", profile.id.as_bytes()] {
+    for value in [
+        b"v1".as_slice(),
+        profile.algorithm.name().as_bytes(),
+        profile.id.as_bytes(),
+    ] {
         field(&mut out, value)?;
     }
     out.extend_from_slice(&profile.revision.to_be_bytes());

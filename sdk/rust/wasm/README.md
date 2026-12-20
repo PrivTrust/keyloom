@@ -1,6 +1,6 @@
 # Rust SDK → WebAssembly
 
-The Rust SDK builds for `wasm32-unknown-unknown`, with generated JavaScript/TypeScript bindings. The same Rust code implements local SHA-384/SHA-512 hashing, digest-statement construction/checking, HKDF and AES-256-GCM on native and WASM targets. Its native blocking HTTP/Unix client is target-gated out of WASM. The [Fetch adapter](client.mjs) provides the 13 customer API operations and document helpers in a browser.
+The Rust SDK builds for `wasm32-unknown-unknown`, with generated JavaScript/TypeScript bindings. The same Rust code implements local SHA-384/SHA-512 hashing, digest-statement construction/checking, HKDF and profile-selected AES-256-GCM or ChaCha20-Poly1305 on native and WASM targets. Its native blocking HTTP/Unix client is target-gated out of WASM. The [Fetch adapter](client.mjs) provides the 13 customer API operations and document helpers in a browser.
 
 The cryptographic service remains a native server: Unix sockets, SQLite, process confinement, memory locking and operator unseal are OS-dependent. No operator API or storage wrapping key is added to browser code. Local ML-KEM key generation and offline ML-DSA verification remain outside SDK 0.1.0; the browser adapter uses the same server KEM and digest-verification workflows as the native clients.
 

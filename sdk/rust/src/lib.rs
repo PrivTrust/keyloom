@@ -131,11 +131,11 @@ pub fn validate_key<'a>(key: &'a Value, policy: &str) -> Result<&'a Value> {
             need(
                 s(p, "algorithm") == "ml-kem-1024"
                     && ["hkdf-sha384", "hkdf-sha512"].contains(&s(suite, "kdf"))
-                    && s(suite, "cipher") == "aes-256-gcm",
+                    && ["aes-256-gcm", "chacha20-poly1305"].contains(&s(suite, "cipher")),
             )?;
             need(parameters_match(
                 &key["encryption_parameters"],
-                &json!({"kem":"ml-kem-1024","kdf":suite["kdf"],"cipher":"aes-256-gcm","key_bytes":32,"hkdf_salt_bytes":32,"nonce_bytes":12,"tag_bytes":16,"execution":"customer-side","fresh_key_per_object_required":true,"protocol_context_binding_required":true}),
+                &json!({"kem":"ml-kem-1024","kdf":suite["kdf"],"cipher":suite["cipher"],"key_bytes":32,"hkdf_salt_bytes":32,"nonce_bytes":12,"tag_bytes":16,"execution":"customer-side","fresh_key_per_object_required":true,"protocol_context_binding_required":true}),
             ))?
         }
         _ => return Err(Error::Protocol),
@@ -214,6 +214,58 @@ pub fn derive_key(
     .map_err(|_| Error::Protocol)?;
     Ok(out)
 }
+fn local_format(cipher: &str) -> Result<(&'static str, &'static [u8])> {
+    match cipher {
+        "aes-256-gcm" => Ok(("keyloom-local-aes-v1", b"KEYLOOM-LOCAL-AES\0\x01")),
+        "chacha20-poly1305" => Ok((
+            "keyloom-local-chacha20poly1305-v1",
+            b"KEYLOOM-LOCAL-CHACHA20POLY1305\0\x01",
+        )),
+        _ => Err(Error::Protocol),
+    }
+}
+fn crypt_payload(
+    name: &str,
+    key: &[u8; 32],
+    nonce: [u8; 12],
+    data: &[u8],
+    header: &[u8],
+    encrypt: bool,
+) -> Result<Vec<u8>> {
+    match name {
+        "aes-256-gcm" => {
+            let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| Error::Protocol)?;
+            let payload = Payload {
+                msg: data,
+                aad: header,
+            };
+            if encrypt {
+                cipher.encrypt(&Nonce::from(nonce), payload)
+            } else {
+                cipher.decrypt(&Nonce::from(nonce), payload)
+            }
+            .map_err(|_| Error::Protocol)
+        }
+        "chacha20-poly1305" => {
+            use chacha20poly1305::{
+                aead::{Aead as _, KeyInit as _, Payload},
+                ChaCha20Poly1305, Nonce,
+            };
+            let cipher = ChaCha20Poly1305::new_from_slice(key).map_err(|_| Error::Protocol)?;
+            let payload = Payload {
+                msg: data,
+                aad: header,
+            };
+            if encrypt {
+                cipher.encrypt(&Nonce::from(nonce), payload)
+            } else {
+                cipher.decrypt(&Nonce::from(nonce), payload)
+            }
+            .map_err(|_| Error::Protocol)
+        }
+        _ => Err(Error::Protocol),
+    }
+}
 pub fn encryption_header(key: &Value, packet: &Value) -> Result<Vec<u8>> {
     let p = validate_key(key, "local-encryption")?;
     let names = [
@@ -231,13 +283,15 @@ pub fn encryption_header(key: &Value, packet: &Value) -> Result<Vec<u8>> {
     let map = packet.as_object().ok_or(Error::Protocol)?;
     need(map.len() == names.len() && names.iter().all(|k| map.contains_key(*k)))?;
     need(
-        s(packet, "format") == "keyloom-local-aes-v1"
+        s(packet, "format") == local_format(s(&p["encryption_suite"], "cipher"))?.0
             && packet["key_id"] == key["key_id"]
             && packet["profile_id"] == p["id"]
             && packet["profile_revision"] == p["revision"]
             && packet["kdf"] == p["encryption_suite"]["kdf"],
     )?;
-    let mut out = b"KEYLOOM-LOCAL-AES\0\x01".to_vec();
+    let mut out = local_format(s(&p["encryption_suite"], "cipher"))?
+        .1
+        .to_vec();
     fields(
         &mut out,
         &[b"v1", s(key, "key_id").as_bytes(), s(p, "id").as_bytes()],
@@ -249,7 +303,7 @@ pub fn encryption_header(key: &Value, packet: &Value) -> Result<Vec<u8>> {
             s(p, "context").as_bytes(),
             b"ml-kem-1024",
             s(packet, "kdf").as_bytes(),
-            b"aes-256-gcm",
+            s(&p["encryption_suite"], "cipher").as_bytes(),
         ],
     )?;
     for (name, size) in [
@@ -263,11 +317,12 @@ pub fn encryption_header(key: &Value, packet: &Value) -> Result<Vec<u8>> {
     Ok(out)
 }
 pub const MAX_OBJECT_BYTES: usize = 16 * 1024 * 1024;
-fn local_key(
-    key: &Value,
-    exchange: &Value,
-    packet: &Value,
-) -> Result<(Aes256Gcm, [u8; 12], Vec<u8>)> {
+struct LocalKey {
+    object_key: Zeroizing<[u8; 32]>,
+    nonce: [u8; 12],
+    header: Vec<u8>,
+}
+fn local_key(key: &Value, exchange: &Value, packet: &Value) -> Result<LocalKey> {
     let header = encryption_header(key, packet)?;
     match_operation(key, exchange)?;
     need(parameters_match(
@@ -275,17 +330,20 @@ fn local_key(
         &exchange["encryption_parameters"],
     ))?;
     let secret = Zeroizing::new(decode64(s(exchange, "shared_secret"), Some(32))?);
-    let aes_key = derive_key(
+    let object_key = derive_key(
         s(packet, "kdf"),
         &secret,
         &decode64(s(packet, "salt"), Some(32))?,
         &header,
     )?;
-    let cipher = Aes256Gcm::new_from_slice(&*aes_key).map_err(|_| Error::Protocol)?;
     let nonce = decode64(s(packet, "nonce"), Some(12))?
         .try_into()
         .map_err(|_| Error::Protocol)?;
-    Ok((cipher, nonce, header))
+    Ok(LocalKey {
+        object_key,
+        nonce,
+        header,
+    })
 }
 pub fn encrypt_local(key: &Value, exchange: &Value, plaintext: &[u8], aad: &[u8]) -> Result<Value> {
     need(plaintext.len() <= MAX_OBJECT_BYTES && aad.len() <= 65535)?;
@@ -293,17 +351,20 @@ pub fn encrypt_local(key: &Value, exchange: &Value, plaintext: &[u8], aad: &[u8]
     let mut nonce = [0; 12];
     getrandom::getrandom(&mut salt).map_err(|_| Error::Protocol)?;
     getrandom::getrandom(&mut nonce).map_err(|_| Error::Protocol)?;
-    let mut packet = json!({"format":"keyloom-local-aes-v1","key_id":key["key_id"],"profile_id":key["profile_id"],"profile_revision":key["profile_revision"],"kdf":key["encryption_parameters"]["kdf"],"kem_ciphertext":exchange["ciphertext"],"salt":B64.encode(salt),"nonce":B64.encode(nonce),"aad":B64.encode(aad),"ciphertext":""});
-    let (cipher, nonce, header) = local_key(key, exchange, &packet)?;
-    let ciphertext = cipher
-        .encrypt(
-            &Nonce::from(nonce),
-            Payload {
-                msg: plaintext,
-                aad: &header,
-            },
-        )
-        .map_err(|_| Error::Protocol)?;
+    let mut packet = json!({"format":local_format(s(&key["encryption_parameters"], "cipher"))?.0,"key_id":key["key_id"],"profile_id":key["profile_id"],"profile_revision":key["profile_revision"],"kdf":key["encryption_parameters"]["kdf"],"kem_ciphertext":exchange["ciphertext"],"salt":B64.encode(salt),"nonce":B64.encode(nonce),"aad":B64.encode(aad),"ciphertext":""});
+    let LocalKey {
+        object_key,
+        nonce,
+        header,
+    } = local_key(key, exchange, &packet)?;
+    let ciphertext = crypt_payload(
+        s(&key["encryption_parameters"], "cipher"),
+        &object_key,
+        nonce,
+        plaintext,
+        &header,
+        true,
+    )?;
     packet["ciphertext"] = json!(B64.encode(ciphertext));
     Ok(packet)
 }
@@ -314,19 +375,22 @@ pub fn decrypt_local(
     expected_aad: &[u8],
 ) -> Result<Zeroizing<Vec<u8>>> {
     check_expected_aad(key, packet, expected_aad)?;
-    let (cipher, nonce, header) = local_key(key, exchange, packet)?;
+    let LocalKey {
+        object_key,
+        nonce,
+        header,
+    } = local_key(key, exchange, packet)?;
     let ciphertext = decode64(s(packet, "ciphertext"), None)?;
     need((16..=MAX_OBJECT_BYTES + 16).contains(&ciphertext.len()))?;
-    cipher
-        .decrypt(
-            &Nonce::from(nonce),
-            Payload {
-                msg: &ciphertext,
-                aad: &header,
-            },
-        )
-        .map(Zeroizing::new)
-        .map_err(|_| Error::Protocol)
+    crypt_payload(
+        s(&key["encryption_parameters"], "cipher"),
+        &object_key,
+        nonce,
+        &ciphertext,
+        &header,
+        false,
+    )
+    .map(Zeroizing::new)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

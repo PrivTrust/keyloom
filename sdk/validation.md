@@ -82,3 +82,103 @@ Two shutdown defects were reproduced against `5358061`: Node dispatched four age
 The new [async integration guide](async.md) documents blocking-client lifetimes, bounded executors, Node/browser CPU offload, ownership and cancellation limits. It does not introduce native async APIs for the blocking SDKs or automatic worker offload for Node/WASM. Those execution models and the existing protocol/production qualification gates remain explicit.
 
 Evidence: `/tmp/keyloom-concurrency-python.log`, `/tmp/keyloom-concurrency-node.log`, `/tmp/keyloom-concurrency-service.log`, `/tmp/keyloom-concurrency-sealing.log`, `/tmp/keyloom-concurrency-linux-build.log`, `/tmp/keyloom-concurrency-linux-live.log` `/tmp/keyloom-concurrency-linux-final.log`, `/tmp/keyloom-concurrency-audit-baseline.log`, `/tmp/keyloom-concurrency-service-final.log` and `/tmp/keyloom-concurrency-linux-audit-final.log`.
+
+## ChaCha20-Poly1305 profile (2026-12-15)
+
+The separate `encryption-chacha20-poly1305-sha384` example profile pins ML-KEM-1024,
+HKDF-SHA-384 and customer-side RFC 8439 ChaCha20-Poly1305. Both HKDF choices are
+supported for additional configurations. The existing API operation shapes, AES
+profiles, storage wrapping cipher and `local-aes-v1.json` golden bytes are
+preserved. The new packet domain and format are specified in `protocol.md`.
+
+- Native service default/all-feature tests and service/SDK native Clippy passed.
+  The service integration test covers discovery, metadata, key persistence,
+  revision pinning across restart/default changes, local ChaCha encryption and
+  authentication failure for tampering or wrong AAD.
+- Python, TypeScript, Go, Rust and Java share independent ChaCha packet/header
+  vectors for HKDF-SHA-384 and HKDF-SHA-512, alongside the unchanged AES vectors.
+  Their tests cover fresh randomness, empty plaintext, altered packet fields,
+  unsupported choices and swapping the known AES/ChaCha packet format names.
+- The actual-service five-language matrix passed **50 signature checks and 75
+  cross-language decryption checks**, with **215 inspected customer requests**,
+  no document plaintext upload, and sealed-state handling in every SDK.
+- The generated WASM module passed six Node tests. Real Chromium passed four
+  encryption vectors (two ciphers times two KDFs), digest/KDF vectors and local
+  file hashing with no document upload observed.
+- Go now requires 1.26 and uses pinned `golang.org/x/crypto` v0.61.0 for
+  ChaCha20-Poly1305. The SDK test container permits automatic Go toolchain
+  selection; hosted CI already selects Go 1.26.
+
+These are local validation results, including a Linux ARM64 container and local
+Chromium. They do not establish hosted CI results, registry publication,
+production deployment, independent protocol qualification or CNSA approval of
+ChaCha20-Poly1305.
+
+## Pre-release profile parity and explicit naming (2026-12-15)
+
+Encryption configuration now has six explicitly named profiles: AES and
+ChaCha20-Poly1305 each have service-held SHA-384/SHA-512 choices and a
+customer-held SHA-512 choice. The earlier ambiguous names are removed without
+aliases. This intentionally breaks pre-release profile selection; it does not
+change the two SDK packet formats or their golden bytes.
+
+- Service tests verify all six discovery entries, descriptions, active revisions,
+  suite parameters and example caller grants. Superseded names are absent and
+  rejected. Both customer profiles reject service key creation/decapsulation,
+  while public registration and encapsulation work.
+- Both ChaCha KDF profiles pass actual-service local encryption and restart/default
+  revision-pinning tests. Existing AES, sealing and immutable-profile checks pass
+  with the explicit AES names.
+- The five-language live matrix passes four encryption choices: **100
+  cross-language decryption checks**, 50 signature checks and **245 inspected
+  customer requests**, with no document plaintext upload. Each SDK exercises the
+  customer-held ChaCha profile and rejects server decapsulation; all five handle
+  resealing. Go tests/vet, native Rust SDK lint and TypeScript tests pass.
+
+See `docs/encryption-profiles.md` for the six names and the explicit treatment of
+pre-release stores. This validation does not perform a data migration or deploy
+an existing installation.
+
+The production `scratch` image also passed the hardened-container smoke test with
+all four managed suites and both customer suites, including restart persistence,
+manual resealing, read-only root, capability restrictions and locked-memory checks.
+The test used disposable Docker fixtures and removed them on completion.
+
+## Discovery descriptions and usage guidance (2026-12-19)
+
+The named-encryption table now includes descriptions and suggested application
+uses, with separate financial-policy, everyday-encryption and retention guidance.
+The existing authenticated `GET /v1/profiles` catalog exposes matching advisory
+metadata through `usage_guidance`: a summary, recommended uses, considerations
+and operational requirements for each exact profile ID/revision.
+
+Guidance is operator-authored registry metadata, not a stored key definition or
+authorization rule. All six configured encryption profiles have guidance;
+unconfigured revisions return null. Configuration rejects duplicate/unbound
+entries, blank or oversized strings and empty/oversized lists.
+
+Default/all-feature service tests and native Clippy passed. Tests cover all six
+discovery entries, caller filtering, malformed configuration, no cross-revision
+fallback, and advice changes across a restart without changing stored key
+metadata or operations. The five-language live matrix passed again with the
+current service: Python also reads and checks guidance through its existing
+profile-discovery method; all languages interoperate and handle resealing.
+The table/guidance does not claim regulatory approval or a retention guarantee.
+
+## Original-plaintext visibility labels (2026-12-20)
+
+Profile/workflow and customer endpoint tables now include an explicit Yes/No
+column for original document/message plaintext received in supported requests.
+Original-message signing and verification are Yes; digest-only and local document
+encryption workflows are No. The endpoint table also lists actual received fields.
+
+Discovery exposes the same definition in `catalog[].document_plaintext_received`,
+a boolean derived from the profile's declared message sign/verify permissions.
+Tests verify original-message, digest-only and KEM classifications and all six
+named encryption profiles. The field is informational metadata outside immutable
+key definitions; it does not alter request handling or authorization. Default
+policy/availability and caller restrictions still apply independently.
+
+The documentation explicitly distinguishes plaintext submission from metadata,
+digest and KEM-secret visibility, and from possible recovery when the service
+has the required secret and encrypted packet. All-feature service tests passed.

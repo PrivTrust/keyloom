@@ -68,7 +68,7 @@ const root = resolve(__dirname, "..");
       createHash("sha512").update(doc).digest("hex"),
     );
     const fixtures = {};
-    for (const name of ["digest-envelope-v1", "encryption-kdf", "local-aes-v1"])
+    for (const name of ["digest-envelope-v1", "encryption-kdf", "local-aes-v1", "local-chacha20poly1305-v1"])
       fixtures[name] = JSON.parse(
         readFileSync(resolve(root, "../../fixtures/" + name + ".json")),
       ).cases;
@@ -101,7 +101,7 @@ const root = resolve(__dirname, "..");
           ) !== c.derived_key_hex
         )
           throw new Error("KDF vector");
-      for (const c of fixtures["local-aes-v1"]) {
+      for (const c of fixtures["local-aes-v1"].concat(fixtures["local-chacha20poly1305-v1"])) {
         const k = JSON.stringify(c.key),
           e = JSON.stringify(c.exchange);
         if (
@@ -128,7 +128,7 @@ const root = resolve(__dirname, "..");
         )
           throw new Error("browser RNG/encryption");
       }
-      return { digest_vectors: 2, kdf_vectors: 2, encryption_vectors: 2 };
+      return { digest_vectors: 2, kdf_vectors: 2, encryption_vectors: fixtures["local-aes-v1"].length + fixtures["local-chacha20poly1305-v1"].length };
     }, fixtures);
     assert.deepEqual(errors, []);
     assert.ok(

@@ -4,15 +4,21 @@ Customers select a permitted profile when creating or registering a key. The API
 
 ## Available workflows
 
-| Example profile | What the customer sends | Processing on our service | Private-key custody |
-|---|---|---|---|
-| `document-signing` | Bounded purpose-bound message | Signs/verifies the original message envelope | Service |
-| `document-signing-private` | SHA-384 digest only | Signs/verifies a purpose-bound digest statement using pure ML-DSA-87 | Service |
-| `document-signing-private-sha512` | SHA-512 digest only | Signs/verifies a purpose-bound digest statement using pure ML-DSA-87 | Service |
-| `local-encryption` | Public-key requests or ML-KEM ciphertext | Returns KEM material for AES encryption/decryption on the customer system | Service |
-| `customer-held-kem` | Customer-generated ML-KEM-1024 public key; optionally a request to encapsulate | Registers the public key; may encapsulate; cannot decapsulate | Customer/external |
+| Example profile | What the customer sends | Processing on our service | Private-key custody | Original plaintext received? |
+|---|---|---|---|---|
+| `document-signing` | Bounded purpose-bound message | Signs/verifies the original message envelope | Service | Yes |
+| `document-signing-private` | SHA-384 digest only | Signs/verifies a purpose-bound digest statement using pure ML-DSA-87 | Service | No |
+| `document-signing-private-sha512` | SHA-512 digest only | Signs/verifies a purpose-bound digest statement using pure ML-DSA-87 | Service | No |
+| `local-encryption` | Public-key requests or ML-KEM ciphertext | Returns KEM material for AES encryption/decryption on the customer system | Service | No |
+| `customer-held-kem` | Customer-generated ML-KEM-1024 public key; optionally a request to encapsulate | Registers the public key; may encapsulate; cannot decapsulate | Customer/external | No |
 
-All document/file AES encryption and decryption is customer-side. There is no customer-data AES encryption/decryption/upload endpoint on this service. Its internal AES-256-GCM key-record storage is a separate operation.
+**Yes/No refers to receiving the original document/message plaintext, not all
+customer data or decryptability.** Digests, KEM material and operational metadata
+remain visible. The [API table](api.md#http-api-v1) lists every customer endpoint
+and the request fields it receives. All six named AES/ChaCha encryption profiles
+are No; original-message sign and verify are Yes.
+
+All document/file encryption and decryption is customer-side. There is no customer-data AES encryption/decryption/upload endpoint on this service. Its internal AES-256-GCM key-record storage is a separate operation.
 
 A privacy-sensitive tenant should have its own identity/credentials and a profile/operation allowlist like [config/privacy-client.example.json](../config/privacy-client.example.json). It excludes general message-signing profiles and `sign`/`verify` scopes. The file is a client-policy fragment, not a complete server configuration; insert it into the `clients` list only after separately provisioning its unique token file. Do not reuse another tenant's token. The default example identity intentionally demonstrates all modes and is not a restricted-tenant policy.
 
@@ -91,4 +97,15 @@ Use the name appropriate for the customer and read the returned `profile_configu
 
 ## Named encryption settings
 
-Customers can now choose `encryption-standard`, `encryption-sha512`, or `customer-encryption-sha512`, which pin ML-KEM-1024, HKDF-SHA-384/SHA-512, AES-256-GCM, and key custody. The API returns the immutable configuration and SDK parameter requirements on key/KEM responses. Existing KEM-only profiles gain no assumed cipher/KDF defaults. AES/KDF execute locally and data-boundary limits are unchanged. See [encryption-profiles.md](encryption-profiles.md).
+The six named suites in [encryption-profiles.md](encryption-profiles.md) provide
+matching AES-256-GCM and ChaCha20-Poly1305 choices: service-held keys with
+HKDF-SHA-384/SHA-512, and customer-held keys with HKDF-SHA-512. All use
+ML-KEM-1024. The API returns immutable configuration and SDK requirements on
+key/KEM responses. Encryption and HKDF execute locally; data and custody
+boundaries remain the same for either cipher. Customer-held profiles reject
+service-side key creation and decapsulation. KEM-only profiles gain no assumed
+cipher or KDF defaults.
+
+The explicit names supersede earlier pre-release names without aliases. This
+configuration change does not rewrite stored key definitions or change the two
+packet formats specified in `sdk/protocol.md`.

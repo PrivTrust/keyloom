@@ -26,6 +26,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"golang.org/x/crypto/chacha20poly1305"
 )
 
 type Object map[string]any
@@ -421,8 +423,8 @@ func ValidateKey(key Object, policy string) (Object, error) {
 	} else if policy == "local-encryption" {
 		s := obj(p, "encryption_suite")
 		k := str(s, "kdf")
-		expected := Object{"kem": "ml-kem-1024", "kdf": k, "cipher": "aes-256-gcm", "key_bytes": float64(32), "hkdf_salt_bytes": float64(32), "nonce_bytes": float64(12), "tag_bytes": float64(16), "execution": "customer-side", "fresh_key_per_object_required": true, "protocol_context_binding_required": true}
-		if str(p, "algorithm") != "ml-kem-1024" || (k != "hkdf-sha384" && k != "hkdf-sha512") || str(s, "cipher") != "aes-256-gcm" || !parametersMatch(obj(key, "encryption_parameters"), expected) {
+		expected := Object{"kem": "ml-kem-1024", "kdf": k, "cipher": str(s, "cipher"), "key_bytes": float64(32), "hkdf_salt_bytes": float64(32), "nonce_bytes": float64(12), "tag_bytes": float64(16), "execution": "customer-side", "fresh_key_per_object_required": true, "protocol_context_binding_required": true}
+		if str(p, "algorithm") != "ml-kem-1024" || (k != "hkdf-sha384" && k != "hkdf-sha512") || (str(s, "cipher") != "aes-256-gcm" && str(s, "cipher") != "chacha20-poly1305") || !parametersMatch(obj(key, "encryption_parameters"), expected) {
 			return nil, ErrProtocol
 		}
 	} else {
@@ -501,6 +503,25 @@ func DeriveKey(kdf string, secret, salt, info []byte) ([]byte, error) {
 	expand.Write([]byte{1})
 	return expand.Sum(nil)[:32], nil
 }
+func localFormat(name string) string {
+	switch name {
+	case "aes-256-gcm":
+		return "keyloom-local-aes-v1"
+	case "chacha20-poly1305":
+		return "keyloom-local-chacha20poly1305-v1"
+	default:
+		return ""
+	}
+}
+func localDomain(name string) []byte {
+	if name == "aes-256-gcm" {
+		return []byte("KEYLOOM-LOCAL-AES\x00\x01")
+	}
+	if name == "chacha20-poly1305" {
+		return []byte("KEYLOOM-LOCAL-CHACHA20POLY1305\x00\x01")
+	}
+	return nil
+}
 func EncryptionHeader(key, packet Object) ([]byte, error) {
 	p, e := ValidateKey(key, "local-encryption")
 	if e != nil {
@@ -515,15 +536,15 @@ func EncryptionHeader(key, packet Object) ([]byte, error) {
 			return nil, ErrProtocol
 		}
 	}
-	if str(packet, "format") != "keyloom-local-aes-v1" || str(packet, "key_id") != str(key, "key_id") || str(packet, "profile_id") != str(p, "id") || number(packet, "profile_revision") != number(p, "revision") || str(packet, "kdf") != str(obj(p, "encryption_suite"), "kdf") {
+	if str(packet, "format") != localFormat(str(obj(p, "encryption_suite"), "cipher")) || str(packet, "key_id") != str(key, "key_id") || str(packet, "profile_id") != str(p, "id") || number(packet, "profile_revision") != number(p, "revision") || str(packet, "kdf") != str(obj(p, "encryption_suite"), "kdf") {
 		return nil, ErrProtocol
 	}
-	out, e := appendFields([]byte("KEYLOOM-LOCAL-AES\x00\x01"), []byte("v1"), []byte(str(key, "key_id")), []byte(str(p, "id")))
+	out, e := appendFields(localDomain(str(obj(p, "encryption_suite"), "cipher")), []byte("v1"), []byte(str(key, "key_id")), []byte(str(p, "id")))
 	if e != nil {
 		return nil, e
 	}
 	r, _ := revision(number(p, "revision"))
-	out, e = appendFields(append(out, r...), []byte(str(p, "context")), []byte("ml-kem-1024"), []byte(str(packet, "kdf")), []byte("aes-256-gcm"))
+	out, e = appendFields(append(out, r...), []byte(str(p, "context")), []byte("ml-kem-1024"), []byte(str(packet, "kdf")), []byte(str(obj(p, "encryption_suite"), "cipher")))
 	if e != nil {
 		return nil, e
 	}
@@ -561,6 +582,10 @@ func localAEAD(key, exchange, packet Object) (cipher.AEAD, []byte, []byte, error
 		return nil, nil, nil, e
 	}
 	defer clear(k)
+	if str(obj(key, "encryption_parameters"), "cipher") == "chacha20-poly1305" {
+		a, e := chacha20poly1305.New(k)
+		return a, nonce, header, e
+	}
 	block, e := aes.NewCipher(k)
 	if e != nil {
 		return nil, nil, nil, ErrProtocol
@@ -583,7 +608,7 @@ func EncryptLocal(key, exchange Object, plaintext, aad []byte) (Object, error) {
 	if _, e := rand.Read(nonce); e != nil {
 		return nil, ErrRandomness
 	}
-	packet := Object{"format": "keyloom-local-aes-v1", "key_id": key["key_id"], "profile_id": key["profile_id"], "profile_revision": key["profile_revision"], "kdf": str(obj(key, "encryption_parameters"), "kdf"), "kem_ciphertext": exchange["ciphertext"], "salt": b64(salt), "nonce": b64(nonce), "aad": b64(aad), "ciphertext": ""}
+	packet := Object{"format": localFormat(str(obj(key, "encryption_parameters"), "cipher")), "key_id": key["key_id"], "profile_id": key["profile_id"], "profile_revision": key["profile_revision"], "kdf": str(obj(key, "encryption_parameters"), "kdf"), "kem_ciphertext": exchange["ciphertext"], "salt": b64(salt), "nonce": b64(nonce), "aad": b64(aad), "ciphertext": ""}
 	a, n, h, e := localAEAD(key, exchange, packet)
 	if e != nil {
 		return nil, e

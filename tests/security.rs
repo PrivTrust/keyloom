@@ -674,3 +674,80 @@ fn server_refuses_legacy_ciphertext_without_implicit_migration() {
         .unwrap();
     assert_eq!(value, "retained");
 }
+
+#[tokio::test]
+async fn profile_catalog_describes_all_visible_revisions_without_leaking_other_profiles() {
+    let mut r = registry();
+    r.profiles[0].description = Some("Sign application documents".into());
+    let (_dir, app) = fixture_with(r, true);
+    let (status, response) = call(&app, TOKEN, "GET", "/v1/profiles", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let catalog = response["catalog"].as_array().unwrap();
+    assert_eq!(catalog.len(), 2);
+    assert!(catalog
+        .iter()
+        .all(|entry| entry["usage_guidance"].is_null()));
+    assert!(catalog
+        .iter()
+        .all(|entry| entry["profile"]["id"] == "document-signing"));
+    let current = catalog
+        .iter()
+        .find(|e| e["profile"]["revision"] == 2)
+        .unwrap();
+    assert_eq!(current["description"], "Sign application documents");
+    assert_eq!(current["available"], true);
+    assert_eq!(current["active"], true);
+    assert_eq!(current["capabilities"]["kind"], "signature");
+    let archived = catalog
+        .iter()
+        .find(|e| e["profile"]["revision"] == 1)
+        .unwrap();
+    assert_eq!(archived["available"], false);
+    assert_eq!(archived["active"], false);
+    assert!(!archived["description"].as_str().unwrap().is_empty());
+    assert_eq!(
+        call(&app, "invalid-token", "GET", "/v1/profiles", json!({}))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[test]
+fn provider_capabilities_policy_and_immutable_descriptions_fail_closed() {
+    use pqc_service::profile::{Algorithm, SecurityPolicy};
+    let mut r = registry();
+    assert!(matches!(r.security_policy, SecurityPolicy::Cnsa2));
+    r.security_policy = SecurityPolicy::Supported;
+    assert!(r.validate().is_ok());
+    // An operator policy change cannot enable an unimplemented provider.
+    r.active.insert("session-kem".into(), 1);
+    assert!(r.validate().is_err());
+    assert!(crypto::encapsulate_for(&Algorithm::MlDsa87, &[0; 1568]).is_err());
+    assert!(crypto::validate_public_for(&Algorithm::MlKem768, &[0; 1184]).is_err());
+    assert!(crypto::sign_for(&Algorithm::MlKem1024, &[], b"message", b"context").is_err());
+    for algorithm in [Algorithm::MlKem1024, Algorithm::MlDsa87] {
+        let descriptor = algorithm.descriptor();
+        let (pk, sk) = crypto::generate(&algorithm).unwrap();
+        assert_eq!(pk.len(), descriptor.public_key_bytes);
+        if algorithm.is_kem() {
+            let (ct, ss) = crypto::encapsulate_for(&algorithm, &pk).unwrap();
+            assert_eq!(Some(ct.len()), descriptor.ciphertext_bytes);
+            assert_eq!(*ss, *crypto::decapsulate_for(&algorithm, &sk, &ct).unwrap());
+        } else {
+            let sig = crypto::sign_for(&algorithm, &sk, b"message", b"context").unwrap();
+            assert_eq!(Some(sig.len()), descriptor.signature_bytes);
+            assert!(crypto::verify_for(&algorithm, &pk, b"message", &sig, b"context").unwrap());
+        }
+    }
+    let mut r = registry();
+    let original = serde_json::to_value(&r.profiles[0]).unwrap();
+    assert!(original.get("description").is_none());
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("immutable.sqlite");
+    drop(Store::open(&path, Zeroizing::new([7; 32]), &r).unwrap());
+    r.profiles[0].description = Some("Changed without incrementing revision".into());
+    assert!(Store::open(&path, Zeroizing::new([7; 32]), &r).is_err());
+    r.profiles[0].description = Some(" ".into());
+    assert!(r.validate().is_err());
+}

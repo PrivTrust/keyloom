@@ -55,7 +55,7 @@ pub fn generate_with_rng(
     rng: &mut impl CryptoRngCore,
 ) -> CryptoResult<(Vec<u8>, Zeroizing<Vec<u8>>)> {
     match a {
-        Algorithm::MlKem768 | Algorithm::MlDsa65 => Err("algorithm outside CNSA 2.0 policy"),
+        Algorithm::MlKem768 | Algorithm::MlDsa65 => Err("algorithm provider unavailable"),
         Algorithm::MlKem1024 => {
             let (pk, sk) = kem::KG::try_keygen_with_rng(rng)?;
             let bytes = Zeroizing::new(sk.into_bytes());
@@ -126,4 +126,54 @@ pub const KEM_CIPHERTEXT_BYTES: usize = 1568;
 pub fn validate_kem_public(public: &[u8]) -> CryptoResult<()> {
     kem::EncapsKey::try_from_bytes(public.try_into().map_err(|_| "invalid public key length")?)
         .map(|_| ())
+}
+
+/// Algorithm-aware entry points used by the API. Never infer an algorithm from bytes.
+pub fn encapsulate_for(
+    a: &Algorithm,
+    public: &[u8],
+) -> CryptoResult<(Vec<u8>, Zeroizing<Vec<u8>>)> {
+    match a {
+        Algorithm::MlKem1024 => encapsulate(public),
+        _ => Err("unsupported KEM provider"),
+    }
+}
+pub fn decapsulate_for(
+    a: &Algorithm,
+    secret: &[u8],
+    ciphertext: &[u8],
+) -> CryptoResult<Zeroizing<Vec<u8>>> {
+    match a {
+        Algorithm::MlKem1024 => decapsulate(secret, ciphertext),
+        _ => Err("unsupported KEM provider"),
+    }
+}
+pub fn validate_public_for(a: &Algorithm, public: &[u8]) -> CryptoResult<()> {
+    match a {
+        Algorithm::MlKem1024 => validate_kem_public(public),
+        _ => Err("unsupported KEM provider"),
+    }
+}
+pub fn sign_for(
+    a: &Algorithm,
+    secret: &[u8],
+    message: &[u8],
+    context: &[u8],
+) -> CryptoResult<Vec<u8>> {
+    match a {
+        Algorithm::MlDsa87 => sign(secret, message, context),
+        _ => Err("unsupported signature provider"),
+    }
+}
+pub fn verify_for(
+    a: &Algorithm,
+    public: &[u8],
+    message: &[u8],
+    signature: &[u8],
+    context: &[u8],
+) -> CryptoResult<bool> {
+    match a {
+        Algorithm::MlDsa87 => verify(public, message, signature, context),
+        _ => Err("unsupported signature provider"),
+    }
 }

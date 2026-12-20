@@ -164,14 +164,19 @@ try:
     assert status == 200
     assert request("POST", public_path + "/decapsulate", {"ciphertext": public_enc["ciphertext"]})[0] == 403
     encryption_keys = []
-    for profile_id, kdf in [("encryption-standard", "hkdf-sha384"), ("encryption-sha512", "hkdf-sha512")]:
+    for profile_id, kdf, cipher in [
+        ("encryption-aes-sha384", "hkdf-sha384", "aes-256-gcm"),
+        ("encryption-aes-sha512", "hkdf-sha512", "aes-256-gcm"),
+        ("encryption-chacha20-poly1305-sha384", "hkdf-sha384", "chacha20-poly1305"),
+        ("encryption-chacha20-poly1305-sha512", "hkdf-sha512", "chacha20-poly1305"),
+    ]:
         status, suite_key = request("POST", "/v1/keys", {"profile_id": profile_id})
         assert status == 200
         suite_path = "/v1/keys/" + suite_key["key_id"]
         suite_config = suite_key["profile_configuration"]
         params = suite_key["encryption_parameters"]
         assert suite_config["algorithm"] == "ml-kem-1024"
-        assert suite_config["encryption_suite"] == {"kdf": kdf, "cipher": "aes-256-gcm"}
+        assert suite_config["encryption_suite"] == {"kdf": kdf, "cipher": cipher}
         assert params["key_bytes"] == 32 and params["nonce_bytes"] == 12 and params["tag_bytes"] == 16
         assert params["execution"] == "customer-side"
         status, suite_enc = request("POST", suite_path + "/encapsulate")
@@ -180,12 +185,17 @@ try:
         assert status == 200 and suite_dec["shared_secret"] == suite_enc["shared_secret"] and suite_dec["encryption_parameters"] == params
         assert request("POST", suite_path + "/encapsulate", {"cipher": "aes-128-gcm"})[0] == 400
         encryption_keys.append((suite_path, suite_config))
-    status, client_suite_key = request("POST", "/v1/keys/register-public", {"profile_id": "customer-encryption-sha512", "public_key": base64.b64encode(bytes.fromhex(vectors["mlkem"]["tests"][1]["ek"])).decode()})
-    assert status == 200 and client_suite_key["encryption_parameters"]["kdf"] == "hkdf-sha512"
-    client_suite_path = "/v1/keys/" + client_suite_key["key_id"]
-    status, client_suite_enc = request("POST", client_suite_path + "/encapsulate")
-    assert status == 200 and client_suite_enc["encryption_parameters"] == client_suite_key["encryption_parameters"]
-    assert request("POST", client_suite_path + "/decapsulate", {"ciphertext": client_suite_enc["ciphertext"]})[0] == 403
+    for vector_index, (profile_id, cipher) in enumerate([
+        ("customer-encryption-aes-sha512", "aes-256-gcm"),
+        ("customer-encryption-chacha20-poly1305-sha512", "chacha20-poly1305"),
+    ], start=1):
+        status, client_suite_key = request("POST", "/v1/keys/register-public", {"profile_id": profile_id, "public_key": base64.b64encode(bytes.fromhex(vectors["mlkem"]["tests"][vector_index]["ek"])).decode()})
+        assert status == 200 and client_suite_key["encryption_parameters"]["kdf"] == "hkdf-sha512"
+        assert client_suite_key["encryption_parameters"]["cipher"] == cipher
+        client_suite_path = "/v1/keys/" + client_suite_key["key_id"]
+        status, client_suite_enc = request("POST", client_suite_path + "/encapsulate")
+        assert status == 200 and client_suite_enc["encryption_parameters"] == client_suite_key["encryption_parameters"]
+        assert request("POST", client_suite_path + "/decapsulate", {"ciphertext": client_suite_enc["ciphertext"]})[0] == 403
     inspection = json.loads(docker("inspect", NAME).stdout)[0]
     host = inspection["HostConfig"]
     assert host["ReadonlyRootfs"] and host["NetworkMode"] == "none"

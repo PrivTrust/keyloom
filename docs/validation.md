@@ -68,7 +68,7 @@ The previous algorithm-alignment record is preserved in [validation-cnsa2.md](va
 
 ## Named encryption suite evidence
 
-- `encryption-standard` pins ML-KEM-1024 + HKDF-SHA-384 + AES-256-GCM. `encryption-sha512` pins HKDF-SHA-512 with the same KEM/cipher. `customer-encryption-sha512` uses customer-held private-key custody.
+- `encryption-aes-sha384` pins ML-KEM-1024 + HKDF-SHA-384 + AES-256-GCM. `encryption-aes-sha512` pins HKDF-SHA-512 with the same KEM/cipher. `customer-encryption-aes-sha512` uses customer-held private-key custody.
 - Key creation, public-key registration/retrieval, encapsulation, and decapsulation return the immutable configuration and resolved client-side parameters. Named configurations can use opaque business names.
 - Client-side test pipelines follow each selected KDF, derive 32-byte keys, encrypt/decrypt locally with AES-256-GCM and full tags, and send only KEM material through the API. A wrong KDF fails authenticated decryption. The test-only binding/AAD is not a production protocol.
 - Python-standard-library HMAC Extract/Expand vectors and OpenSSL agree with the Rust HKDF outputs for both choices.

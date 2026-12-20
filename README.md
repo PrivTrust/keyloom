@@ -24,7 +24,7 @@ Keyloom separates application integration, cryptographic policy and key operatio
 ```mermaid
 flowchart LR
     App[Customer application] --> SDK[Customer SDK]
-    SDK --> Local[Local hashing and AES encryption]
+    SDK --> Local[Local hashing and authenticated encryption]
     SDK --> API[Versioned API over Unix socket]
     API --> Profiles[Profile and authorization checks]
     Profiles --> Crypto[Cryptographic operations]
@@ -48,9 +48,16 @@ For example, the supplied profiles include:
 | `document-signing-private` | Local SHA-384 digest with ML-DSA-87 signing |
 | `document-signing-private-sha512` | Local SHA-512 digest with ML-DSA-87 signing |
 | `document-signing` | Explicit original-message signing workflow |
-| `encryption-standard` | ML-KEM-1024, HKDF-SHA-384 and local AES-256-GCM |
-| `encryption-sha512` | ML-KEM-1024, HKDF-SHA-512 and local AES-256-GCM |
-| `customer-encryption-sha512` | Encryption suite with customer-held KEM private-key custody |
+| `encryption-aes-sha384` | ML-KEM-1024, HKDF-SHA-384 and local AES-256-GCM |
+| `encryption-chacha20-poly1305-sha384` | ML-KEM-1024, HKDF-SHA-384 and local ChaCha20-Poly1305 |
+| `encryption-aes-sha512` | ML-KEM-1024, HKDF-SHA-512 and local AES-256-GCM |
+| `customer-encryption-aes-sha512` | AES-256-GCM with HKDF-SHA-512 and customer-held KEM private keys |
+| `encryption-chacha20-poly1305-sha512` | ML-KEM-1024, HKDF-SHA-512 and local ChaCha20-Poly1305 |
+| `customer-encryption-chacha20-poly1305-sha512` | ChaCha20-Poly1305 with HKDF-SHA-512 and customer-held KEM private keys |
+
+`GET /v1/profiles` exposes descriptions and per-revision usage guidance for caller-allowed profiles. See the [selection guide](docs/encryption-profiles.md) for general encryption, financial policy and long-term retention considerations.
+
+The explicit encryption names replace earlier pre-release names without aliases; update application configuration and caller grants together.
 
 Digest signing uses a purpose-bound statement signed with pure ML-DSA; it is not the standardized HashML-DSA construction. See [profiles](docs/profiles.md) and [encryption profiles](docs/encryption-profiles.md) for exact definitions and restrictions.
 
@@ -70,13 +77,13 @@ Different customers need different data boundaries. Profiles and authorization r
 
 **Private signing:** SDK helpers hash documents locally and submit a digest for signing or verification. Original-message signing is a separate, explicitly enabled workflow subject to server policy and authorization.
 
-**Local encryption:** SDK helpers perform AES-256-GCM encryption and decryption on customer systems. The service handles KEM operations; there is no bulk document encryption endpoint requiring document plaintext or AES keys to be uploaded.
+**Local encryption:** SDK helpers perform profile-selected AES-256-GCM or ChaCha20-Poly1305 encryption and decryption on customer systems. The service handles KEM operations; there is no bulk document encryption endpoint requiring document plaintext or derived encryption keys to be uploaded.
 
 **Key custody:** Managed keys support service-side operations. Customer-held KEM profiles register public keys without importing private keys, and service-side decapsulation is forbidden for those keys. Fully local KEM key generation and decapsulation require a customer-selected cryptographic provider; the SDKs do not bundle that provider.
 
 Keeping plaintext local does not mean the service has no access to keying material. Server-side encapsulation produces a shared secret known to the service; with the corresponding encrypted packet, that secret can enable decryption. Choose the custody and execution model according to the required trust boundary.
 
-Local decryption requires trusted expected additional authenticated data (AAD), supplied independently of the packet. Application authorization must also address replay and version handling. The custom `keyloom-local-aes-v1` envelope remains provisional pending independent cryptographic and protocol review.
+Local decryption requires trusted expected additional authenticated data (AAD), supplied independently of the packet. Application authorization must also address replay and version handling. The custom `keyloom-local-aes-v1` and `keyloom-local-chacha20poly1305-v1` envelopes remain provisional pending independent cryptographic and protocol review.
 
 Read [customer data boundaries](docs/customer-data-boundaries.md) and the [SDK protocol](sdk/protocol.md) before selecting a workflow.
 

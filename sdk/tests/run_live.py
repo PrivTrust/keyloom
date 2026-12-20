@@ -135,8 +135,10 @@ def main():
             for key, profile in [
                 ("sign384", "document-signing-private"),
                 ("sign512", "document-signing-private-sha512"),
-                ("enc384", "encryption-standard"),
-                ("enc512", "encryption-sha512"),
+                ("enc384", "encryption-aes-sha384"),
+                ("enc512", "encryption-aes-sha512"),
+                ("encchacha", "encryption-chacha20-poly1305-sha384"),
+                ("encchacha512", "encryption-chacha20-poly1305-sha512"),
             ]:
                 cfg[key] = backend.create_key(profile, 1)
             (fixture / "client.json").write_text(json.dumps(cfg))
@@ -297,9 +299,9 @@ def main():
                         result="passed",
                         languages=list(commands),
                         digest_choices=2,
-                        encryption_choices=2,
+                        encryption_choices=4,
                         cross_language_signature_checks=50,
-                        cross_language_decryption_checks=50,
+                        cross_language_decryption_checks=100,
                         inspected_customer_requests=len(requests),
                         plaintext_uploaded=False,
                     )

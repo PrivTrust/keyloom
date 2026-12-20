@@ -39,7 +39,7 @@ class SDKTests(unittest.TestCase):
             )
 
     def test_encryption_vectors_and_tampering(self):
-        for c in json.loads((F / "local-aes-v1.json").read_text())["cases"]:
+        for c in sum((json.loads((F / name).read_text())["cases"] for name in ("local-aes-v1.json", "local-chacha20poly1305-v1.json")), []):
             key, exchange, packet = c["key"], c["exchange"], c["packet"]
             self.assertEqual(encryption_header(key, packet).hex(), c["header_hex"])
             self.assertEqual(
@@ -51,6 +51,9 @@ class SDKTests(unittest.TestCase):
                 decrypt_local(key, exchange, generated, b"context"), b"private"
             )
             self.assertNotEqual(generated["salt"], packet["salt"])
+            empty = encrypt_local(key, exchange, b"", b"")
+            self.assertEqual(len(decode64(empty["ciphertext"])), 16)
+            self.assertEqual(decrypt_local(key, exchange, empty, b""), b"")
             for field in ("salt", "nonce", "aad", "kem_ciphertext", "ciphertext"):
                 bad = copy.deepcopy(packet)
                 b = bytearray(decode64(bad[field]))
@@ -63,6 +66,7 @@ class SDKTests(unittest.TestCase):
                 ("profile_revision", 99),
                 ("key_id", "f" * 32),
                 ("format", "v2"),
+                ("format", "keyloom-local-aes-v1" if packet["format"] != "keyloom-local-aes-v1" else "keyloom-local-chacha20poly1305-v1"),
                 ("extra", "x"),
             ]:
                 bad = copy.deepcopy(packet)
@@ -142,10 +146,19 @@ class SDKTests(unittest.TestCase):
                 result["packet" + n] = c.encrypt_document(
                     cfg["enc" + n], doc, b"customer=private"
                 )
+            result["packetchacha"] = c.encrypt_document(cfg["encchacha"], doc, b"customer=private")
+            result["packetchacha512"] = c.encrypt_document(cfg["encchacha512"], doc, b"customer=private")
             (out / "python.json").write_text(json.dumps(result))
-            self.assertEqual(c.profiles()["api_version"], "v1")
+            discovery = c.profiles()
+            self.assertEqual(discovery["api_version"], "v1")
+            for field in ("enc384", "enc512", "encchacha", "encchacha512"):
+                profile = cfg[field]
+                entry = next(e for e in discovery["catalog"] if e["profile"]["id"] == profile["profile_id"] and e["profile"]["revision"] == profile["profile_revision"])
+                self.assertEqual(entry["usage_guidance"]["profile_id"], profile["profile_id"])
+                self.assertTrue(entry["usage_guidance"]["recommended_uses"])
+                self.assertNotIn("usage_guidance", profile["profile_configuration"])
             registered = c.register_public(
-                "customer-encryption-sha512", decode64(cfg["public_keys"][0]), 1
+                "customer-encryption-chacha20-poly1305-sha512", decode64(cfg["public_keys"][0]), 1
             )
             exchange = c.encapsulate(registered["key_id"])
             self.assertEqual(len(decode64(exchange["shared_secret"])), 32)
@@ -170,14 +183,16 @@ class SDKTests(unittest.TestCase):
                     decode64(message_signature["signature"]),
                 )["valid"]
             )
-            temp = c.create_key("encryption-standard", 1)
-            rot = c.rotate_key(temp["key_id"], "encryption-sha512", 1)
+            temp = c.create_key("encryption-aes-sha384", 1)
+            rot = c.rotate_key(temp["key_id"], "encryption-aes-sha512", 1)
             c.disable_key(temp["key_id"])
             c.delete_key(temp["key_id"])
             self.assertEqual(c.get_key(rot["key_id"])["profile_revision"], 1)
         else:
             for p in out.glob("*.json"):
                 result = json.loads(p.read_text())
+                self.assertEqual(c.decrypt_document(cfg["encchacha512"], result["packetchacha512"], b"customer=private"), doc)
+                self.assertEqual(c.decrypt_document(cfg["encchacha"], result["packetchacha"], b"customer=private"), doc)
                 for n in ("384", "512"):
                     self.assertTrue(
                         c.verify_document(cfg["sign" + n], doc, result["signature" + n])

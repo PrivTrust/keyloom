@@ -1,8 +1,9 @@
 """Independent public golden-vector generator; never use these inputs in production."""
 
+import argparse
 import base64, hashlib, hmac, json, struct
 from pathlib import Path
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -17,6 +18,13 @@ def lp(x):
     return struct.pack(">H", len(x)) + x
 
 
+parser = argparse.ArgumentParser()
+parser.add_argument("--cipher", choices=("aes-256-gcm", "chacha20-poly1305"), default="aes-256-gcm")
+cipher = parser.parse_args().cipher
+is_chacha = cipher == "chacha20-poly1305"
+format_name = "keyloom-local-chacha20poly1305-v1" if is_chacha else "keyloom-local-aes-v1"
+domain = b"KEYLOOM-LOCAL-CHACHA20POLY1305\0\1" if is_chacha else b"KEYLOOM-LOCAL-AES\0\1"
+aead = ChaCha20Poly1305 if is_chacha else AESGCM
 cases = []
 for i, kdf in enumerate(("hkdf-sha384", "hkdf-sha512")):
     p = dict(
@@ -29,12 +37,12 @@ for i, kdf in enumerate(("hkdf-sha384", "hkdf-sha512")):
         shared_secret_policy="return-to-authorized-caller",
         data_policy="local-encryption",
         key_custody="service",
-        encryption_suite=dict(kdf=kdf, cipher="aes-256-gcm"),
+        encryption_suite=dict(kdf=kdf, cipher=cipher),
     )
     params = dict(
         kem="ml-kem-1024",
         kdf=kdf,
-        cipher="aes-256-gcm",
+        cipher=cipher,
         key_bytes=32,
         hkdf_salt_bytes=32,
         nonce_bytes=12,
@@ -74,7 +82,7 @@ for i, kdf in enumerate(("hkdf-sha384", "hkdf-sha512")):
     }
     exchange.update(shared_secret=b64(secret), ciphertext=b64(kem))
     packet = dict(
-        format="keyloom-local-aes-v1",
+        format=format_name,
         key_id=key["key_id"],
         profile_id=p["id"],
         profile_revision=p["revision"],
@@ -86,7 +94,7 @@ for i, kdf in enumerate(("hkdf-sha384", "hkdf-sha512")):
         ciphertext="",
     )
     header = (
-        b"KEYLOOM-LOCAL-AES\0\1"
+        domain
         + lp("v1")
         + lp(key["key_id"])
         + lp(p["id"])
@@ -94,7 +102,7 @@ for i, kdf in enumerate(("hkdf-sha384", "hkdf-sha512")):
         + lp(p["context"])
         + lp("ml-kem-1024")
         + lp(kdf)
-        + lp("aes-256-gcm")
+        + lp(cipher)
         + lp(kem)
         + lp(salt)
         + lp(nonce)
@@ -102,8 +110,8 @@ for i, kdf in enumerate(("hkdf-sha384", "hkdf-sha512")):
     )
     alg = kdf.replace("hkdf-", "")
     prk = hmac.new(salt, secret, alg).digest()
-    aes_key = hmac.new(prk, header + b"\1", alg).digest()[:32]
-    packet["ciphertext"] = b64(AESGCM(aes_key).encrypt(nonce, plain, header))
+    object_key = hmac.new(prk, header + b"\1", alg).digest()[:32]
+    packet["ciphertext"] = b64(aead(object_key).encrypt(nonce, plain, header))
     cases.append(
         dict(
             key=key,
@@ -111,10 +119,10 @@ for i, kdf in enumerate(("hkdf-sha384", "hkdf-sha512")):
             packet=packet,
             plaintext_hex=plain.hex(),
             header_hex=header.hex(),
-            derived_key_hex=aes_key.hex(),
+            derived_key_hex=object_key.hex(),
         )
     )
-(ROOT / "fixtures/local-aes-v1.json").write_text(
+(ROOT / ("fixtures/local-chacha20poly1305-v1.json" if is_chacha else "fixtures/local-aes-v1.json")).write_text(
     json.dumps(
         dict(
             description="Public deterministic test material; provisional Keyloom application format, not a standardized protocol.",

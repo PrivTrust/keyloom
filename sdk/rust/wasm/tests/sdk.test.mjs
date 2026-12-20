@@ -38,8 +38,8 @@ test("actual WASM matches digest and HKDF vectors", () => {
       bytes(c.derived_key_hex),
     );
 });
-test("actual WASM AES vectors, fresh randomness and tamper rejection", () => {
-  for (const c of cases("local-aes-v1.json")) {
+test("actual WASM AEAD vectors, fresh randomness and tamper rejection", () => {
+  for (const c of cases("local-aes-v1.json").concat(cases("local-chacha20poly1305-v1.json"))) {
     assert.deepEqual(
       Buffer.from(wasm.encryptionHeader(json(c.key), json(c.packet))),
       bytes(c.header_hex),

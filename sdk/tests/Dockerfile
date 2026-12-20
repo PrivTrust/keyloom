@@ -1,5 +1,6 @@
 FROM rust:1.93-alpine@sha256:4fec02de605563c297c78a31064c8335bc004fa2b0bf406b1b99441da64e2d2d
 RUN apk add --no-cache musl-dev gcc cmake nodejs npm python3 py3-pip go openjdk21-jdk maven
+ENV GOTOOLCHAIN=auto
 WORKDIR /work
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src

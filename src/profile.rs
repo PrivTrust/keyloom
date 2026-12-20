@@ -61,6 +61,8 @@ pub enum EncryptionKdf {
 pub enum EncryptionCipher {
     #[serde(rename = "aes-256-gcm")]
     Aes256Gcm,
+    #[serde(rename = "chacha20-poly1305")]
+    ChaCha20Poly1305,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -85,6 +87,8 @@ pub struct EncryptionParameters {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub id: String,
     pub revision: u32,
     pub algorithm: Algorithm,
@@ -103,13 +107,72 @@ pub struct Profile {
     pub encryption_suite: Option<EncryptionSuite>,
 }
 
+/// Operator-authored advisory metadata, separate from immutable cryptographic profiles.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileGuidance {
+    pub profile_id: String,
+    pub profile_revision: u32,
+    pub summary: String,
+    pub recommended_uses: Vec<String>,
+    pub considerations: Vec<String>,
+    pub operational_requirements: Vec<String>,
+}
+impl ProfileGuidance {
+    fn validate(&self) -> bool {
+        let text = |s: &str| !s.trim().is_empty() && s.len() <= 1024;
+        text(&self.summary)
+            && [
+                &self.recommended_uses,
+                &self.considerations,
+                &self.operational_requirements,
+            ]
+            .iter()
+            .all(|items| !items.is_empty() && items.len() <= 16 && items.iter().all(|s| text(s)))
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Registry {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profile_guidance: Vec<ProfileGuidance>,
+    #[serde(default)]
+    pub security_policy: SecurityPolicy,
     pub profiles: Vec<Profile>,
     pub active: BTreeMap<String, u32>,
 }
 
+/// Deployment policy is independent of whether an algorithm provider exists.
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+pub enum SecurityPolicy {
+    #[default]
+    #[serde(rename = "cnsa-2.0-algorithms")]
+    Cnsa2,
+    #[serde(rename = "supported-algorithms")]
+    Supported,
+}
+impl SecurityPolicy {
+    pub fn allows(self, algorithm: &Algorithm) -> bool {
+        algorithm.descriptor().implemented
+            && (matches!(self, Self::Supported) || algorithm.is_cnsa2())
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AlgorithmKind {
+    Kem,
+    Signature,
+}
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct AlgorithmDescriptor {
+    pub kind: AlgorithmKind,
+    pub implemented: bool,
+    pub public_key_bytes: usize,
+    pub ciphertext_bytes: Option<usize>,
+    pub signature_bytes: Option<usize>,
+    pub description: &'static str,
+}
 pub fn identifier(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
@@ -118,6 +181,65 @@ pub fn identifier(s: &str) -> bool {
 }
 
 impl Algorithm {
+    /// Single capability table; a new provider must supply an explicit descriptor.
+    pub fn descriptor(&self) -> AlgorithmDescriptor {
+        use AlgorithmKind::*;
+        let (kind, implemented, public_key_bytes, ciphertext_bytes, signature_bytes, description) =
+            match self {
+                Self::MlKem1024 => (
+                    Kem,
+                    true,
+                    1568,
+                    Some(1568),
+                    None,
+                    "ML-KEM-1024 post-quantum key encapsulation",
+                ),
+                Self::MlDsa87 => (
+                    Signature,
+                    true,
+                    2592,
+                    None,
+                    Some(4627),
+                    "ML-DSA-87 post-quantum signatures",
+                ),
+                Self::MlKem768 => (
+                    Kem,
+                    false,
+                    1184,
+                    Some(1088),
+                    None,
+                    "Archived ML-KEM-768 key encapsulation; provider unavailable",
+                ),
+                Self::MlDsa65 => (
+                    Signature,
+                    false,
+                    1952,
+                    None,
+                    Some(3309),
+                    "Archived ML-DSA-65 signatures; provider unavailable",
+                ),
+            };
+        AlgorithmDescriptor {
+            kind,
+            implemented,
+            public_key_bytes,
+            ciphertext_bytes,
+            signature_bytes,
+            description,
+        }
+    }
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::MlKem1024 => "ml-kem-1024",
+            Self::MlDsa87 => "ml-dsa-87",
+            Self::MlKem768 => "ml-kem-768",
+            Self::MlDsa65 => "ml-dsa-65",
+        }
+    }
+    pub fn is_kem(&self) -> bool {
+        self.descriptor().kind == AlgorithmKind::Kem
+    }
+
     pub fn is_cnsa2(&self) -> bool {
         matches!(self, Self::MlKem1024 | Self::MlDsa87)
     }
@@ -134,11 +256,26 @@ pub fn crypto_operation(operation: &str) -> bool {
     ]
     .contains(&operation)
 }
+impl EncryptionCipher {
+    /// Key, nonce and authentication-tag sizes for this exact cipher identifier.
+    pub fn sizes(self) -> (usize, usize, usize) {
+        match self {
+            Self::Aes256Gcm | Self::ChaCha20Poly1305 => (32, 12, 16),
+        }
+    }
+}
 impl Profile {
+    pub fn description(&self) -> &str {
+        self.description
+            .as_deref()
+            .unwrap_or(self.algorithm.descriptor().description)
+    }
+
     pub fn effective_data_policy(&self) -> DataPolicy {
-        self.data_policy.unwrap_or(match self.algorithm {
-            Algorithm::MlDsa87 | Algorithm::MlDsa65 => DataPolicy::ServerMessage,
-            _ => DataPolicy::LocalEncryption,
+        self.data_policy.unwrap_or(if self.algorithm.is_kem() {
+            DataPolicy::LocalEncryption
+        } else {
+            DataPolicy::ServerMessage
         })
     }
     pub fn effective_key_custody(&self) -> KeyCustody {
@@ -149,10 +286,10 @@ impl Profile {
             kem: self.algorithm.clone(),
             kdf: suite.kdf,
             cipher: suite.cipher,
-            key_bytes: 32,
+            key_bytes: suite.cipher.sizes().0,
             hkdf_salt_bytes: 32,
-            nonce_bytes: 12,
-            tag_bytes: 16,
+            nonce_bytes: suite.cipher.sizes().1,
+            tag_bytes: suite.cipher.sizes().2,
             execution: "customer-side",
             fresh_key_per_object_required: true,
             protocol_context_binding_required: true,
@@ -172,14 +309,15 @@ impl Profile {
     }
     pub fn validate_data_policy(&self) -> Result<(), &'static str> {
         if self.encryption_suite.is_some()
-            && (self.algorithm != Algorithm::MlKem1024
+            && (!self.algorithm.is_kem()
+                || !self.algorithm.descriptor().implemented
                 || self.effective_data_policy() != DataPolicy::LocalEncryption)
         {
-            return Err("encryption suites require ML-KEM-1024 and local-encryption policy");
+            return Err("encryption suites require a KEM and local-encryption policy");
         }
 
-        match self.algorithm {
-            Algorithm::MlDsa87 | Algorithm::MlDsa65 => {
+        match self.algorithm.descriptor().kind {
+            AlgorithmKind::Signature => {
                 if self.effective_key_custody() != KeyCustody::Service
                     || self.effective_data_policy() == DataPolicy::LocalEncryption
                 {
@@ -207,6 +345,11 @@ impl Profile {
 }
 
 impl Registry {
+    pub fn guidance_for(&self, profile: &Profile) -> Option<&ProfileGuidance> {
+        self.profile_guidance
+            .iter()
+            .find(|g| g.profile_id == profile.id && g.profile_revision == profile.revision)
+    }
     pub fn validate(&self) -> Result<(), &'static str> {
         let mut seen = BTreeSet::new();
         for p in &self.profiles {
@@ -218,28 +361,41 @@ impl Registry {
                 || p.max_message_bytes > 65_536
                 || p.max_message_bytes == 0
                 || p.operations.is_empty()
+                || p.description
+                    .as_ref()
+                    .is_some_and(|d| d.trim().is_empty() || d.len() > 1024)
             {
                 return Err("invalid profile");
             }
             p.validate_data_policy()?;
-            match p.algorithm {
-                Algorithm::MlKem1024 | Algorithm::MlKem768
-                    if p.shared_secret_policy != "return-to-authorized-caller" =>
-                {
-                    return Err("unsupported shared secret policy")
-                }
-                Algorithm::MlDsa87 | Algorithm::MlDsa65 if p.shared_secret_policy != "none" => {
-                    return Err("invalid signing profile")
-                }
-                _ => (),
+            let expected = if p.algorithm.is_kem() {
+                "return-to-authorized-caller"
+            } else {
+                "none"
+            };
+            if p.shared_secret_policy != expected {
+                return Err("invalid shared secret policy");
+            }
+        }
+        let mut guidance_seen = BTreeSet::new();
+        for guidance in &self.profile_guidance {
+            if !guidance.validate()
+                || self
+                    .get(&guidance.profile_id, guidance.profile_revision)
+                    .is_none()
+                || !guidance_seen.insert((&guidance.profile_id, guidance.profile_revision))
+            {
+                return Err("invalid, duplicate or unbound profile guidance");
             }
         }
         for (id, revision) in &self.active {
             if self
                 .get(id, *revision)
-                .is_none_or(|p| !p.algorithm.is_cnsa2())
+                .is_none_or(|p| !self.security_policy.allows(&p.algorithm))
             {
-                return Err("active profiles must use CNSA 2.0 algorithms");
+                return Err(
+                    "active profiles must have an implemented algorithm allowed by security policy",
+                );
             }
         }
         Ok(())
@@ -253,6 +409,6 @@ impl Registry {
 
     pub fn resolve(&self, id: &str, revision: Option<u32>) -> Option<&Profile> {
         self.get(id, revision.or_else(|| self.active.get(id).copied())?)
-            .filter(|p| p.algorithm.is_cnsa2())
+            .filter(|p| self.security_policy.allows(&p.algorithm))
     }
 }

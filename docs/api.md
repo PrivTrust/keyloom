@@ -2,21 +2,43 @@
 
 All routes require `Authorization: Bearer <token>`. Tokens are provisioned through mode-0600/0400 files, not environment variables. The configured identity determines tenant; requests cannot supply a tenant override. Both caller operation/profile permissions and the key's pinned profile policy must permit an operation. Binary fields use standard padded base64. JSON schemas reject unknown fields.
 
-| Method | Path | Body | Required caller operation |
-|---|---|---|---|
-| GET | `/v1/profiles` | None | `profiles` |
-| POST | `/v1/keys` | `profile_id`, optional `profile_revision` | `create` |
-| POST | `/v1/keys/register-public` | `profile_id`, optional `profile_revision`, `public_key`, optional `replaces` | `register-public` (+ `rotate` for replacement) |
-| GET | `/v1/keys/{id}` | None | `public-key` |
-| POST | `/v1/keys/{id}/rotate` | `profile_id`, optional `profile_revision` | `rotate` |
-| POST | `/v1/keys/{id}/disable` | None | `disable` |
-| DELETE | `/v1/keys/{id}` | None; key must already be disabled | `delete` |
-| POST | `/v1/keys/{id}/sign-digest` | `digest` (base64 only) | `sign-digest` |
-| POST | `/v1/keys/{id}/verify-digest` | `digest`, `signature` (base64) | `verify-digest` |
-| POST | `/v1/keys/{id}/sign` | `message` (base64) | `sign` |
-| POST | `/v1/keys/{id}/verify` | `message`, `signature` (base64) | `verify` |
-| POST | `/v1/keys/{id}/encapsulate` | None | `encapsulate` |
-| POST | `/v1/keys/{id}/decapsulate` | `ciphertext` (base64) | `decapsulate` |
+| Method | Path | Body | Required caller operation | Original plaintext received? |
+|---|---|---|---|---|
+| GET | `/v1/profiles` | None | `profiles` | No |
+| POST | `/v1/keys` | `profile_id`, optional `profile_revision` | `create` | No |
+| POST | `/v1/keys/register-public` | `profile_id`, optional `profile_revision`, `public_key`, optional `replaces` | `register-public` (+ `rotate` for replacement) | No |
+| GET | `/v1/keys/{id}` | None | `public-key` | No |
+| POST | `/v1/keys/{id}/rotate` | `profile_id`, optional `profile_revision` | `rotate` | No |
+| POST | `/v1/keys/{id}/disable` | None | `disable` | No |
+| DELETE | `/v1/keys/{id}` | None; key must already be disabled | `delete` | No |
+| POST | `/v1/keys/{id}/sign-digest` | `digest` (base64 only) | `sign-digest` | No |
+| POST | `/v1/keys/{id}/verify-digest` | `digest`, `signature` (base64) | `verify-digest` | No |
+| POST | `/v1/keys/{id}/sign` | `message` (base64) | `sign` | Yes |
+| POST | `/v1/keys/{id}/verify` | `message`, `signature` (base64) | `verify` | Yes |
+| POST | `/v1/keys/{id}/encapsulate` | None | `encapsulate` | No |
+| POST | `/v1/keys/{id}/decapsulate` | `ciphertext` (base64) | `decapsulate` | No |
+
+**Visibility definition:** the last column answers whether the original
+customer document/message plaintext is received in supported, authorized
+requests. The Body column states the actual submitted fields. `message` is
+base64-encoded for transport; the service decodes and sees its plaintext for
+both signing and verification. Digest routes receive the document hash (and a
+signature on verification), not the original document. KEM `ciphertext` is the
+key-encapsulation ciphertext, not the encrypted customer document.
+
+A **No** value does not mean the service receives no customer data: credentials,
+key/profile IDs, public keys, digests, signatures and other operational metadata
+may be visible and sensitive. The service knows shared secrets from server
+encapsulation, including customer-custody profiles; managed-custody decapsulation
+also recovers the secret. With a matching encrypted packet and required secret,
+it can recover the document. No bulk document-encryption/upload endpoint is
+provided. These labels describe valid workflows, not a promise that arbitrary
+malformed requests cannot send sensitive bytes to an HTTP listener.
+
+Profile discovery exposes the same distinction as the boolean
+`catalog[].document_plaintext_received`. It describes the profile's declared
+operations; check `available`, caller grants, custody and key state separately.
+This is informational metadata and does not weaken request validation or policy.
 
 Successful operations return HTTP 200 JSON with `api_version: "v1"`. Creation, rotation, and public-key retrieval return `key_id`, `key_version`, `profile_id`, `profile_revision`, `algorithm`, base64 `public_key`, `context`, `created_at` (Unix seconds), `disabled`, and nullable `replaces`. No private key is returned.
 
@@ -33,6 +55,20 @@ For the example profile, a decoded message is `{"purpose":"example.documents.v1"
 Encapsulation uses a server-generated public key and returns base64 `ciphertext` and base64 32-byte `shared_secret`. Decapsulation returns base64 `shared_secret`. Both require explicit permissions; callers receiving secrets must protect them and the transport. The initial API does not accept arbitrary external public keys. Archived ML-KEM-768 / ML-DSA-65 keys are restricted to public-key retrieval and lifecycle operations; all cryptographic operations on them are rejected. It supports standard ML-KEM-1024 ciphertexts of exactly 1568 bytes.
 
 A wrong-length ciphertext is rejected as malformed. For an exact-length but invalid ciphertext, the library's implicit rejection returns a replacement secret through the same response shape. No `valid` flag is returned. Clients must not create downstream validity oracles. This is a cryptographic primitive interface, not an authenticated encrypted messaging protocol, data-encryption endpoint, or completed TLS migration.
+
+## Discovering profiles and usage guidance
+
+`GET /v1/profiles` returns a caller-filtered `catalog` of profile revisions with
+short descriptions, complete suite/custody metadata, capabilities, active and
+available flags, and nullable `usage_guidance`. Guidance contains `summary`,
+`recommended_uses`, `considerations` and `operational_requirements`, bound to the
+exact `profile_id`/`profile_revision`. It is advisory; it does not select a profile
+or grant an operation. No guidance is inherited from another revision.
+
+See [encryption-profiles.md](encryption-profiles.md) for the expanded six-profile
+table, financial/general/retention selection guidance and a request example.
+The endpoint requires a customer token with the `profiles` operation and remains
+subject to the service's sealed-state boundary.
 
 ## Failure and resource semantics
 
@@ -56,7 +92,7 @@ A profile ID is an opaque name for the complete supported algorithm/policy combi
 
 ## Named encryption suites
 
-The optional profile `encryption_suite` selects typed `kdf` (`hkdf-sha384` or `hkdf-sha512`) and `cipher` (`aes-256-gcm`) roles alongside primary `algorithm: ml-kem-1024`. Key metadata and KEM responses return `profile_configuration` and `encryption_parameters` (32-byte derived key/salt, 12-byte nonce, 16-byte tag, customer-side execution and context/key-lifecycle requirements). Encapsulation/decapsulation now also identify the key and pinned profile/revision. Legacy profiles without this field return null parameters; no new defaults are inferred. Per-request cipher/KDF overrides remain prohibited. No plaintext/file encryption endpoint is introduced. See encryption-profiles.md and the updated OpenAPI schemas.
+The optional profile `encryption_suite` selects typed `kdf` (`hkdf-sha384` or `hkdf-sha512`) and `cipher` (`aes-256-gcm` or `chacha20-poly1305`) roles alongside primary `algorithm: ml-kem-1024`. Key metadata and KEM responses return `profile_configuration` and `encryption_parameters` (32-byte derived key/salt, 12-byte nonce, 16-byte tag, customer-side execution and context/key-lifecycle requirements). Encapsulation/decapsulation now also identify the key and pinned profile/revision. Legacy profiles without this field return null parameters; no new defaults are inferred. Per-request cipher/KDF overrides remain prohibited. No plaintext/file encryption endpoint is introduced. See encryption-profiles.md and the updated OpenAPI schemas.
 
 ## Sealed service state
 

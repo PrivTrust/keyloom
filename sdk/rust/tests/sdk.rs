@@ -44,7 +44,10 @@ fn vectors() {
             unhex(st(&c, "derived_key_hex")).as_slice()
         )
     }
-    for c in cases("local-aes-v1.json") {
+    for c in cases("local-aes-v1.json")
+        .into_iter()
+        .chain(cases("local-chacha20poly1305-v1.json"))
+    {
         let (key, exchange, packet) = (&c["key"], &c["exchange"], &c["packet"]);
         assert_eq!(
             encryption_header(key, packet).unwrap(),
@@ -65,6 +68,11 @@ fn vectors() {
             &*decrypt_local(key, exchange, &generated, b"context").unwrap(),
             b"private"
         );
+        let empty = encrypt_local(key, exchange, b"", b"").unwrap();
+        assert_eq!(decode64(st(&empty, "ciphertext"), None).unwrap().len(), 16);
+        assert!(decrypt_local(key, exchange, &empty, b"")
+            .unwrap()
+            .is_empty());
         use base64::{engine::general_purpose::STANDARD, Engine};
         for f in ["salt", "nonce", "aad", "kem_ciphertext", "ciphertext"] {
             let mut bad = packet.clone();
@@ -84,6 +92,14 @@ fn vectors() {
             ("profile_revision", json!(99)),
             ("key_id", json!("f".repeat(32))),
             ("format", json!("v2")),
+            (
+                "format",
+                json!(if st(packet, "format") == "keyloom-local-aes-v1" {
+                    "keyloom-local-chacha20poly1305-v1"
+                } else {
+                    "keyloom-local-aes-v1"
+                }),
+            ),
             ("extra", json!("x")),
         ] {
             let mut bad = packet.clone();
@@ -139,11 +155,22 @@ fn live() {
                 .encrypt_document(&cfg[format!("enc{n}")], &doc, b"customer=private")
                 .unwrap()
         }
+        result["packetchacha"] = c
+            .encrypt_document(&cfg["encchacha"], &doc, b"customer=private")
+            .unwrap();
+        result["packetchacha512"] = c
+            .encrypt_document(&cfg["encchacha512"], &doc, b"customer=private")
+            .unwrap();
         std::fs::write(out.join("rust.json"), serde_json::to_vec(&result).unwrap()).unwrap();
         c.profiles().unwrap();
         let pk = decode64(cfg["public_keys"][3].as_str().unwrap(), Some(1568)).unwrap();
         let registered = c
-            .register_public("customer-encryption-sha512", Some(1), &pk, None)
+            .register_public(
+                "customer-encryption-chacha20-poly1305-sha512",
+                Some(1),
+                &pk,
+                None,
+            )
             .unwrap();
         let ex = c.encapsulate(st(&registered, "key_id")).unwrap();
         assert!(matches!(
@@ -177,9 +204,9 @@ fn live() {
             .unwrap()["valid"],
             true
         );
-        let t = c.create_key("encryption-standard", Some(1)).unwrap();
+        let t = c.create_key("encryption-aes-sha384", Some(1)).unwrap();
         let r = c
-            .rotate_key(st(&t, "key_id"), "encryption-sha512", Some(1))
+            .rotate_key(st(&t, "key_id"), "encryption-aes-sha512", Some(1))
             .unwrap();
         c.disable_key(st(&t, "key_id")).unwrap();
         c.delete_key(st(&t, "key_id")).unwrap();
@@ -187,6 +214,20 @@ fn live() {
     } else {
         for p in std::fs::read_dir(out).unwrap() {
             let r = load(p.unwrap().path().to_str().unwrap());
+            assert_eq!(
+                &*c.decrypt_document(
+                    &cfg["encchacha512"],
+                    &r["packetchacha512"],
+                    b"customer=private"
+                )
+                .unwrap(),
+                &doc
+            );
+            assert_eq!(
+                &*c.decrypt_document(&cfg["encchacha"], &r["packetchacha"], b"customer=private")
+                    .unwrap(),
+                &doc
+            );
             for n in ["384", "512"] {
                 assert!(c
                     .verify_document(&cfg[format!("sign{n}")], &doc, &r[format!("signature{n}")])
