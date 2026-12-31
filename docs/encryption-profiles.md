@@ -1,6 +1,6 @@
 # Named encryption configurations
 
-An encryption profile names a complete **supported algorithm composition and policy**, just as a signing profile can name SHA-512 + ML-DSA-87. The name is opaque; a business name such as `finance-vault` can select any supported configuration. Names are not parsed to infer algorithm choices.
+An encryption profile names a complete **supported algorithm composition and policy**, just as a signing profile can name SHA-512 + ML-DSA-87. The name is opaque; a business name such as `finance-records` can select any supported configuration. Names are not parsed to infer algorithm choices.
 
 | Profile | KEM | Key derivation | Local data cipher | Private-key custody | Description | Suggested use | Original plaintext received? |
 |---|---|---|---|---|---|---|---|

@@ -39,7 +39,7 @@ impl OperationGate {
             .lifecycle
             .read()
             .map_err(|_| "operation gate unavailable")?;
-        if !store.is_available() {
+        if !store.is_available() || !store.cluster_customer_allowed() {
             return Err("sealed");
         }
         let result = catch_unwind(AssertUnwindSafe(|| {
@@ -63,7 +63,7 @@ impl OperationGate {
                 None
             };
             // A queued key operation may have waited while a seal began.
-            if !store.is_available() {
+            if !store.is_available() || !store.cluster_customer_allowed() {
                 return Err("sealed");
             }
             Ok(f())

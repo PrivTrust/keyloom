@@ -8,31 +8,41 @@ publish = false
 default-run = "pqc-service"
 
 [dependencies]
+tempfile = "3"
 axum = "0.8"
 base64 = "0.22"
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
-chacha20poly1305 = { version = "0.10", optional = true }
+chacha20poly1305 = "0.10"
 fips203 = { version = "0.5", default-features = false, features = ["ml-kem-1024"] }
 fips204 = { version = "0.4", default-features = false, features = ["ml-dsa-87"] }
 fs2 = "0.4"
 hyper = { version = "1", optional = true, features = ["client", "http1"] }
 hyper-util = { version = "0.1", optional = true, features = ["tokio"] }
 http-body-util = "0.1"
+hmac = "0.12"
+hkdf = "0.12"
+jsonwebtoken = { version = "10", features = ["rust_crypto"] }
 getrandom = "0.2"
 libc = "0.2"
+raft = { version = "0.7", default-features = false, features = ["prost-codec"] }
+prost = "0.11"
+slog = "2.8"
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
+rustls-pemfile = "2"
 rand_core = { version = "0.6", features = ["std"] }
-rusqlite = { version = "0.41", features = ["bundled"] }
+rustix = { version = "=1.1.6", features = ["fs", "process"] }
+rusqlite = { version = "0.41", features = ["bundled", "backup", "serialize", "hooks", "limits"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
 subtle = "2"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
+vsss-rs = { version = "5.1", default-features = false, features = ["std", "zeroize"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "io-util"] }
 tower = { version = "0.5", features = ["util"] }
 zeroize = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 chacha20poly1305 = "0.10"
-hkdf = "0.12"
 http-body = "1"
 http-body-util = "0.1"
 tempfile = "3"
@@ -43,9 +53,21 @@ codegen-units = 1
 strip = true
 panic = "unwind"
 
+# Exercise PQC primitives with the optimization used by release builds while
+# keeping application code debuggable during operator workflow validation.
+[profile.dev.package.fips203]
+opt-level = 3
+[profile.dev.package.fips204]
+opt-level = 3
+[profile.test.package.fips203]
+opt-level = 3
+[profile.test.package.fips204]
+opt-level = 3
+
 [features]
-legacy-migration = ["dep:chacha20poly1305"]
+legacy-migration = []
 operator-cli = ["dep:hyper", "dep:hyper-util"]
+test-faults = []
 
 [[bin]]
 name = "pqc-migrate-legacy"

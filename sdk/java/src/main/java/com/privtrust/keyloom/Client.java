@@ -87,6 +87,18 @@ public final class Client {
 
   private final URI base;
   private final String token;
+  private final java.util.function.Supplier<String> tokenProvider;
+  public static Client withTokenProvider(String baseUrl, java.util.function.Supplier<String> provider, Options options) {
+    need(provider != null);
+    return new Client(baseUrl, "credential-provider", options, provider);
+  }
+  private String credential() {
+    try {
+      String value = tokenProvider == null ? token : tokenProvider.get();
+      need(value != null && value.matches("[\\x21-\\x7e]{1,16384}"));
+      return value;
+    } catch (RuntimeException error) { throw new ProtocolException(); }
+  }
   private final Options options;
   private final HttpClient http;
 
@@ -95,6 +107,10 @@ public final class Client {
   }
 
   public Client(String baseUrl, String token, Options options) {
+    this(baseUrl, token, options, null);
+  }
+  private Client(String baseUrl, String token, Options options, java.util.function.Supplier<String> provider) {
+    this.tokenProvider = provider;
     try {
       this.base = URI.create(baseUrl);
       this.token = token;
@@ -110,7 +126,7 @@ public final class Client {
                   && (options.allowInsecureHttp() || options.unixSocket() != null)));
       need(
           token != null
-              && token.matches("[\\x21-\\x7e]{1,4096}")
+              && token.matches("[\\x21-\\x7e]{1,16384}")
               && options.timeout() != null
               && options.timeout().toMillis() > 0);
       need(options.unixSocket() == null || options.unixSocket().startsWith("/"));
@@ -504,13 +520,15 @@ public final class Client {
       Future<Reply> f =
           worker.submit(
               () -> {
+                String credential = credential();
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
                 channel.connect(UnixDomainSocketAddress.of(options.unixSocket()));
                 String header =
                     method
                         + " "
                         + path
                         + " HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer "
-                        + token
+                        + credential
                         + "\r\n"
                         + "Content-Type: application/json\r\n"
                         + "Accept: application/json\r\n"
@@ -604,10 +622,12 @@ public final class Client {
     else {
       CompletableFuture<HttpResponse<byte[]>> future = null;
       try {
+        String credential = credential();
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         HttpRequest r =
             HttpRequest.newBuilder(base.resolve(p))
                 .timeout(options.timeout())
-                .header("Authorization", "Bearer " + token)
+                .header("Authorization", "Bearer " + credential)
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
                 .method(method, HttpRequest.BodyPublishers.ofByteArray(payload))

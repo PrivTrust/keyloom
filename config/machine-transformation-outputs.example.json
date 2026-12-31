@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "components": [
+    {
+      "component": { "kind": "service", "scope": "deployment-source", "node_id": 1 },
+      "root": "/migration/components/service-1"
+    },
+    {
+      "component": { "kind": "local-audit", "scope": "deployment-source", "node_id": 1 },
+      "root": "/migration/components/local-audit-1"
+    },
+    {
+      "component": { "kind": "receiver", "scope": "deployment-receiver", "node_id": 1 },
+      "root": "/migration/components/receiver-1"
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "credentials": [
+    {
+      "component": { "kind": "service", "scope": "service", "node_id": 1 },
+      "signing_key_file": "/run/keyloom-custody/service/signing.json",
+      "socket": "/run/keyloom-successor/service/api.sock",
+      "operator_socket": "/run/keyloom-successor/service/operator.sock",
+      "raft_private_key_file": null,
+      "publisher_private_key_file": "/run/keyloom-custody/service/audit-tls.key",
+      "receiver_private_key_file": null
+    },
+    {
+      "component": { "kind": "receiver", "scope": "audit-receiver", "node_id": 1 },
+      "signing_key_file": "/run/keyloom-custody/receiver/signing.json",
+      "socket": null,
+      "operator_socket": null,
+      "raft_private_key_file": null,
+      "publisher_private_key_file": null,
+      "receiver_private_key_file": "/run/keyloom-custody/receiver/tls.key"
+    }
+  ]
+}

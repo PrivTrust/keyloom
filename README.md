@@ -19,7 +19,7 @@ Keyloom is source-available under the [Elastic License 2.0](LICENSE). The curren
 
 ## Architecture
 
-Keyloom separates application integration, cryptographic policy and key operations. The Rust service exposes a versioned HTTP/JSON API over a Unix-domain socket. A separate private operator socket controls sealing and unsealing.
+Keyloom separates application integration, cryptographic policy and key operations. Production authentication uses generic JWT identity: MFA-backed humans for key ceremonies and independently renewable workload credentials for applications. See [identity setup](docs/identity.md) and [integrated Raft storage](docs/raft.md). The Rust service exposes a versioned HTTP/JSON API over a Unix-domain socket. A separate private operator socket controls sealing and unsealing.
 
 ```mermaid
 flowchart LR
@@ -34,6 +34,17 @@ flowchart LR
 ```
 
 Normal cryptographic operations can run concurrently. Shared lifecycle admission and bounded key locks coordinate key use with rotation, disable and deletion; sealing and unsealing take exclusive access after active work drains. Storage and audit writes remain serialized.
+
+Audit events are encrypted independently of customer unsealing. Optional
+[automatic audit publishing](docs/audit-publisher.md) forwards committed events
+to a separate authenticated receiver with durable receipt checkpoints and bounded
+retries. [Source queue limits and acknowledged retention](docs/audit-outbox.md)
+bound shared-outbox occupancy and expose private queue status. Separately
+provisioned [local HTTP denial aggregates](docs/local-denial-audit.md) use a
+node-bound queue without customer keys or consensus; unconfigured nodes retain
+only memory counters. Explicit seal/shutdown shared-audit failures can also
+produce [reserved local evidence](docs/lifecycle-audit.md) after keys are cleared. Explicit [receiver retention](docs/audit-receiver-retention.md)
+has passed the bounded functional checks in [validation evidence](docs/validation.md).
 
 The service has no native TCP listener. A deployment that needs remote access supplies a separately secured gateway. Browser use requires an HTTPS gateway with appropriate authentication and CORS controls; the WebAssembly package does not expose the Unix socket directly to browsers.
 
@@ -97,17 +108,34 @@ On supported Linux systems, the service also installs an inherited execution fil
 
 ### Sealed startup and memory protection
 
-Every restart begins sealed. The wrapping-key file is not mounted into the service container. An operator must explicitly initialize or unseal it through the private operator socket before protected operations become available.
+Every restart begins sealed. Custodian shares are not mounted into the service container. An operator must explicitly initialize or unseal it through the private operator socket before protected operations become available. Manual unsealing is Shamir-only, with a 3-of-5 default in both production and development. Auto-unseal is not implemented. Shamir shares reconstruct an unseal key, which decrypts a random root key; that root key decrypts a separate storage keyring. Storage and wrapping default to ChaCha20-Poly1305. Set `storage_cipher` to `aes-256-gcm` explicitly for an AES-backed database; the choice is pinned at initialization. See the [quorum and recovery workflow](docs/sealing.md#shamir-manual-quorum-mode).
 
 Production startup requires Linux memory protections: core dumps are disabled, the process is marked non-dumpable, and current and future memory are locked. If mandatory protection setup fails, startup fails.
 
-Resealing and graceful shutdown stop admission of private operations, drain active operations and zeroize the managed wrapping-key allocation in place. A guarded worker panic triggers fault sealing and requires a restart. These controls cannot guarantee erasure after abrupt termination, an OOM kill, kernel failure or power loss, nor erase every temporary copy made by libraries, compilers or registers.
+Verified rekeying and full storage-key rotation are available through the private operator API and host CLI. Both require a current quorum; rekeying also verifies a replacement quorum before commit. See the [operator maintenance workflow](docs/sealing.md#verified-rekey-and-storage-rotation).
+
+Resealing and graceful shutdown stop admission of private operations, drain active operations and zeroize the managed storage keyring in place. A guarded worker panic triggers fault sealing and requires a restart. These controls cannot guarantee erasure after abrupt termination, an OOM kill, kernel failure or power loss, nor erase every temporary copy made by libraries, compilers or registers.
 
 Container hardening complements host security and access control. See [security architecture](docs/security.md), [sealing and operator procedures](docs/sealing.md) and the [deployment configuration](deploy/compose.yaml) for requirements and limitations.
 
 ## SDKs and API documentation
 
-The SDKs provide service clients and local cryptographic helpers. Packages are currently available as source in this repository.
+Current development format: [mandatory admission guards](docs/component-admission.md)
+require explicit fresh guarded state. Older state is refused without automatic
+reset; see the [engineering checkpoint](docs/validation.md) for evidence and remaining lifecycle work.
+
+Use the [operator and user guide](docs/operations.md) to find setup, lifecycle,
+identity, cluster, monitoring and QA instructions. Planned engineering work is
+tracked in the [capability specification](docs/capability-roadmap.md).
+[Offline inspection and configured inventory](docs/machine-inspection.md) provide
+preparation evidence for stopped components; runtime trust rollover is not yet
+available. Separately authorized [local-audit](docs/local-audit-transformation.md),
+[receiver archive](docs/receiver-archive-transformation.md) and
+[service/Raft](docs/service-state-transformation.md) transformations produce
+quarantined components only. [Complete artifact-graph preparation](docs/artifact-graph-preparation.md)
+verifies and approves those outputs together; it does not retire or activate a deployment.
+
+SDKs provide service clients and local cryptographic helpers. Packages are currently available as source in this repository.
 
 | Language | Documentation |
 | --- | --- |
@@ -122,7 +150,7 @@ Start with the [SDK overview](sdk/README.md) and [async/concurrency integration 
 
 ## Build and run locally
 
-Use Rust 1.93 or later and a C compiler for bundled SQLite. CI validates Rust 1.93.1. Linux is required for production runtime protections; the explicit development mode supports local development without mandatory memory protection.
+Use Rust 1.93 or later, a C compiler for bundled SQLite, and the Protocol Buffers compiler (`protoc`) for the Raft build. Put `protoc` on `PATH`, or set `PROTOC` to its executable path. CI validates Rust 1.93.1. Linux is required for production runtime protections; the explicit development mode supports local development without mandatory memory protection.
 
 From the repository root:
 
@@ -132,14 +160,16 @@ cargo run --example init --locked
 cargo run --locked -- local/config.dev.json --insecure-development
 ```
 
-The initializer creates random local credentials and a development layout under `local/`; it refuses to overwrite existing files. The customer socket is `local/run/api.sock`. The service starts sealed.
+The initializer creates development-only random local credentials, five private unseal-share files and a development layout under `local/`; it refuses to overwrite existing files. The customer socket is `local/run/api.sock`. The service starts sealed.
 
 In another terminal, build the operator CLI and initialize/unseal the local service:
 
 ```sh
 cargo build --locked --features operator-cli --bin pqc-control
 target/debug/pqc-control status local/operator.json --insecure-development
-target/debug/pqc-control unseal local/operator.json local/secrets/wrapping-key --initialize --insecure-development
+target/debug/pqc-control unseal local/operator.json local/operator-shares/share-01.txt --initialize --insecure-development
+target/debug/pqc-control unseal local/operator.json local/operator-shares/share-03.txt --initialize --insecure-development
+target/debug/pqc-control unseal local/operator.json local/operator-shares/share-05.txt --initialize --insecure-development
 ```
 
 For subsequent unseals, omit `--initialize`. To seal again:
@@ -199,3 +229,13 @@ This test image contains development tools and is separate from the hardened pro
 ## License
 
 Keyloom is licensed under the [Elastic License 2.0](LICENSE), a source-available license with restrictions, including on providing the software as a hosted or managed service. Review the license before distributing or offering a service based on Keyloom. Dependencies retain their respective licenses.
+
+For operator timeouts, later rotations and cancellation, use the
+[maintenance outcome runbook](docs/key-maintenance-outcomes.md). The private
+lookup reports exact retained receipts; it does not retry or unseal a service.
+
+Centralized cluster seal/unseal, rolling restart behavior and operator commands
+are described in the [centralized custody runbook](docs/centralized-unseal.md).
+
+Encrypted backup ceremonies and offline recovery procedures are documented in
+[backup and disaster recovery](docs/backup-recovery.md).

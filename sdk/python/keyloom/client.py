@@ -68,6 +68,14 @@ class _UnixConnection(http.client.HTTPConnection):
 
 
 class Client:
+    def _credential(self):
+        try:
+            value = self._token() if callable(self._token) else self._token
+            require(isinstance(value, str) and 0 < len(value) <= 16384 and all(33 <= ord(c) <= 126 for c in value))
+            return value
+        except Exception:
+            raise ProtocolError() from None
+
     def __init__(
         self,
         base_url="https://localhost",
@@ -92,9 +100,9 @@ class Client:
             and not u.fragment
         )
         require(
-            isinstance(token, str)
-            and 0 < len(token) <= 4096
-            and all(33 <= ord(c) <= 126 for c in token)
+            callable(token) or (isinstance(token, str)
+            and 0 < len(token) <= 16384
+            and all(33 <= ord(c) <= 126 for c in token))
         )
         require(
             math.isfinite(timeout)
@@ -214,6 +222,7 @@ class Client:
             success = False
             phase = "connect"
             try:
+                credential = self._credential()
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or cancel.is_set() or self._closed.is_set():
                     raise APIError(
@@ -237,7 +246,7 @@ class Client:
                     self._url.path.rstrip("/") + "/v1" + path,
                     body=payload,
                     headers={
-                        "Authorization": "Bearer " + self._token,
+                        "Authorization": "Bearer " + credential,
                         "Content-Type": "application/json",
                         "Accept": "application/json",
                     },

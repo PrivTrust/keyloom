@@ -453,7 +453,7 @@ export function decryptLocal(
   }
 }
 export interface ClientOptions {
-  token: string;
+  token: string | (() => string);
   unixSocket?: string;
   timeoutMs?: number;
   allowInsecureHttp?: boolean;
@@ -461,7 +461,7 @@ export interface ClientOptions {
   ca?: string | Buffer;
 }
 export class Client {
-  #token: string;
+  #token: string | (() => string);
   #url: URL;
   #options: ClientOptions;
   #agent: http.Agent | https.Agent;
@@ -476,8 +476,8 @@ export class Client {
     );
     need(!u.username && !u.password && !u.search && !u.hash && !!u.hostname);
     need(
-      typeof options.token === "string" &&
-        /^[\x21-\x7e]{1,4096}$/.test(options.token),
+      typeof options.token === "function" || (typeof options.token === "string" &&
+        /^[\x21-\x7e]{1,16384}$/.test(options.token)),
     );
     need(
       Number.isFinite(options.timeoutMs ?? 30000) &&
@@ -517,6 +517,11 @@ export class Client {
     body?: object,
   ): Promise<T> {
     if (this.#closed) return Promise.reject(new APIError(0, "canceled"));
+    let token: string;
+    try { token = typeof this.#token === "function" ? this.#token() : this.#token; }
+    catch { throw new ProtocolError(); }
+    need(typeof token === "string" && /^[\x21-\x7e]{1,16384}$/.test(token));
+    if (this.#closed) return Promise.reject(new APIError(0, "canceled"));
     const payload = body === undefined ? undefined : JSON.stringify(body);
     need(payload === undefined || Buffer.byteLength(payload) <= 100000);
     return new Promise((resolve, reject) => {
@@ -535,7 +540,7 @@ export class Client {
           ca: this.#options.ca,
           agent: this.#agent,
           headers: {
-            Authorization: "Bearer " + this.#token,
+            Authorization: "Bearer " + token,
             "Content-Type": "application/json",
             Accept: "application/json",
           },

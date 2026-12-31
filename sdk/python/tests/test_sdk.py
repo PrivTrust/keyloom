@@ -17,6 +17,35 @@ F = Path(__file__).resolve().parents[2] / "fixtures"
 
 
 class SDKTests(unittest.TestCase):
+    def test_rotating_credential_provider_is_read_per_request_and_fails_closed(self):
+        values = ["first-credential"]
+        seen = []
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.headers["Authorization"])
+                body = b'{"api_version":"v1","profiles":[]}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self, *args): pass
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        client = Client("http://127.0.0.1:" + str(server.server_port), token=lambda: values[0], allow_insecure_http=True)
+        try:
+            client.profiles()
+            values[0] = "second-credential"
+            client.profiles()
+            values[0] = "invalid\ncredential"
+            with self.assertRaises(ProtocolError): client.profiles()
+            self.assertEqual(seen, ["Bearer first-credential", "Bearer second-credential"])
+        finally:
+            client.close()
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
     def test_digest_vectors(self):
         for c in json.loads((F / "digest-envelope-v1.json").read_text())["cases"]:
             self.assertEqual(
@@ -129,7 +158,7 @@ class SDKTests(unittest.TestCase):
     )
     def test_live(self):
         cfg = json.loads(Path(os.environ["KEYLOOM_TEST_CONFIG"]).read_text())
-        c = Client("http://localhost", token=cfg["token"], unix_socket=cfg["socket"])
+        c = Client("http://localhost", token=lambda: Path(cfg["token_file"]).read_text().strip(), unix_socket=cfg["socket"])
         doc = decode64(cfg["document"])
         out = Path(cfg["output"])
         if os.environ.get("KEYLOOM_TEST_PHASE") == "sealed":
@@ -167,7 +196,7 @@ class SDKTests(unittest.TestCase):
             self.assertEqual(error.exception.status, 403)
             raw = Client(
                 "http://localhost",
-                token=cfg["token"],
+                token=lambda: Path(cfg["token_file"]).read_text().strip(),
                 unix_socket=cfg["socket"],
                 allow_message_signing=True,
             )

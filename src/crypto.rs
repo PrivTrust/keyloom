@@ -8,7 +8,38 @@ use fips204::{
     traits::{KeyGen as DsaGen, SerDes as DsaBytes, Signer, Verifier},
 };
 use rand_core::{CryptoRng, Error, RngCore};
+use std::sync::atomic::{AtomicU64, Ordering};
 use zeroize::Zeroizing;
+
+static RNG_CALLS: AtomicU64 = AtomicU64::new(0);
+static RNG_FAILURES: AtomicU64 = AtomicU64::new(0);
+static RNG_BYTES: AtomicU64 = AtomicU64::new(0);
+static RNG_MICROS: AtomicU64 = AtomicU64::new(0);
+static RNG_MAX_MICROS: AtomicU64 = AtomicU64::new(0);
+fn rng_add(counter: &AtomicU64, value: u64) {
+    let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+        Some(old.saturating_add(value))
+    });
+}
+#[derive(Clone, Copy, serde::Serialize)]
+pub struct RandomnessStatistics {
+    pub calls: u64,
+    pub failures: u64,
+    pub requested_bytes: u64,
+    pub elapsed_us: u64,
+    pub maximum_elapsed_us: u64,
+}
+/// Application OsRandom observations, not an entropy-quality estimate or a
+/// kernel/TLS-wide RNG counter. Taking a snapshot never requests random bytes.
+pub fn randomness_statistics() -> RandomnessStatistics {
+    RandomnessStatistics {
+        calls: RNG_CALLS.load(Ordering::Relaxed),
+        failures: RNG_FAILURES.load(Ordering::Relaxed),
+        requested_bytes: RNG_BYTES.load(Ordering::Relaxed),
+        elapsed_us: RNG_MICROS.load(Ordering::Relaxed),
+        maximum_elapsed_us: RNG_MAX_MICROS.load(Ordering::Relaxed),
+    }
+}
 
 // Always request fresh OS bytes; never retain a seeded userspace generator.
 pub struct OsRandom;
@@ -33,11 +64,14 @@ impl RngCore for OsRandom {
     fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Error> {
         let started = std::time::Instant::now();
         let result = getrandom::getrandom(dest).map_err(Error::new);
-        eprintln!(
-            "{{\"measurement\":\"rng_acquisition\",\"elapsed_us\":{},\"success\":{}}}",
-            started.elapsed().as_micros(),
-            result.is_ok()
-        );
+        let elapsed = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        rng_add(&RNG_CALLS, 1);
+        rng_add(&RNG_BYTES, dest.len() as u64);
+        rng_add(&RNG_MICROS, elapsed);
+        RNG_MAX_MICROS.fetch_max(elapsed, Ordering::Relaxed);
+        if result.is_err() {
+            rng_add(&RNG_FAILURES, 1);
+        }
         result
     }
 }
@@ -94,6 +128,14 @@ pub fn verify(
         .try_into()
         .map_err(|_| "invalid signature length")?;
     Ok(pk.verify(message, &sig, context))
+}
+pub fn validate_signing_public(public: &[u8]) -> CryptoResult<()> {
+    dsa::PublicKey::try_from_bytes(
+        public
+            .try_into()
+            .map_err(|_| "invalid signing public key length")?,
+    )
+    .map(|_| ())
 }
 pub fn encapsulate(public: &[u8]) -> CryptoResult<(Vec<u8>, Zeroizing<Vec<u8>>)> {
     encapsulate_with_rng(public, &mut OsRandom)

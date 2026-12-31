@@ -18,7 +18,7 @@ remain visible. The [API table](api.md#http-api-v1) lists every customer endpoin
 and the request fields it receives. All six named AES/ChaCha encryption profiles
 are No; original-message sign and verify are Yes.
 
-All document/file encryption and decryption is customer-side. There is no customer-data AES encryption/decryption/upload endpoint on this service. Its internal AES-256-GCM key-record storage is a separate operation.
+All document/file encryption and decryption is customer-side. There is no customer-data AES encryption/decryption/upload endpoint on this service. Its internal authenticated key-record storage is a separate operation.
 
 A privacy-sensitive tenant should have its own identity/credentials and a profile/operation allowlist like [config/privacy-client.example.json](../config/privacy-client.example.json). It excludes general message-signing profiles and `sign`/`verify` scopes. The file is a client-policy fragment, not a complete server configuration; insert it into the `clients` list only after separately provisioning its unique token file. Do not reuse another tenant's token. The default example identity intentionally demonstrates all modes and is not a restricted-tenant policy.
 
@@ -109,3 +109,27 @@ cipher or KDF defaults.
 The explicit names supersede earlier pre-release names without aliases. This
 configuration change does not rewrite stored key definitions or change the two
 packet formats specified in `sdk/protocol.md`.
+
+
+## Pending membership operator data boundary
+
+These routes use the private operator socket and explicit human membership-admin
+authorization. They do not receive customer document/message plaintext. The
+service does receive authentication credentials and sees their validated claims,
+operator identities and the public configuration metadata described below.
+
+| Operator route | Request data visible to the service | Original customer document plaintext received? |
+| --- | --- | --- |
+| `POST /v1/system/cluster/membership/start` | Public successor candidate: configuration, endpoints, certificate pins and public machine keys; human authentication | No |
+| `POST /v1/system/cluster/membership/approve` | Exact operation ID and intent digest; human authentication | No |
+| `GET /v1/system/cluster/membership/pending` | Human authentication; returns local intent and approval diagnostics | No |
+| `POST /v1/system/cluster/membership/cancel` | Exact operation ID and intent digest; human authentication | No |
+| `POST /v1/system/cluster/membership/commit` | Original selection, public target-machine possession proof and human authentication | No |
+| `POST /v1/system/cluster/membership/outcome` | Original selection and human authentication; returns public protected receipt metadata | No |
+
+Bearer tokens are not retained in pending collections or audit records. Redacted
+authorization metadata and credential fingerprints are retained by the collector.
+No unseal share, private machine key, root key or storage key belongs in these
+requests. Collections remain inert until supported live submission. A possession
+proof is a public signature, not the private machine key. See
+[the operator procedure](membership-approvals.md) for expiry and failure behavior.

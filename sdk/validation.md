@@ -182,3 +182,205 @@ policy/availability and caller restrictions still apply independently.
 The documentation explicitly distinguishes plaintext submission from metadata,
 digest and KEM-secret visibility, and from possible recovery when the service
 has the required secret and encrypted packet. All-feature service tests passed.
+
+## WASM in the live service matrix — 20 December 2026
+
+The live matrix now includes Python, TypeScript, Go, native Rust, WASM and Java.
+WASM executes the freshly built Rust release module and the public Fetch
+adapter under Node, through an ephemeral loopback HTTP bridge to the same
+request-inspecting proxy and real service used by the Unix-socket clients.
+The fixture gives each participant a distinct public registration key.
+All six output artifacts must contain both signature choices and all four
+AES/ChaCha encryption choices before cross-runtime verification starts.
+
+The six-runtime run passed with container networking disabled: **72 signature
+checks, 144 decryption checks, 330 inspected customer requests**, and sealed-state
+handling for every participant. No document plaintext upload was observed.
+WASM also passed all six standalone module/Fetch tests, including golden
+vectors, fresh random encryption, packet rejection and transport errors.
+The SDK test image builds the pinned WASM tools/module; the shared CI SDK job
+builds WASM before the mandatory live matrix. Generated binaries remain ignored.
+
+Evidence: `/tmp/keyloom-wasm-live-final.log`, `/tmp/keyloom-wasm-unit.log`,
+`/tmp/keyloom-wasm-live-build.log`. This run exercises Fetch under Node, not a
+production browser TLS/CORS gateway; that deployment qualification and the
+existing independent protocol review gates remain open.
+
+## Both hierarchical storage ciphers — 20 December 2026
+
+The six-runtime live matrix passed against version-3 hierarchical service storage
+in two independent disposable runs: default ChaCha20-Poly1305 and explicitly
+configured AES-256-GCM. **Each run passed 72 signature checks, 144 decryption
+checks, 330 inspected requests and all six sealed-state checks**, with no
+plaintext document upload observed. Customer AES and ChaCha profiles remain
+independent of this service-storage choice. CI now executes both runs; local
+operators can select AES with `KEYLOOM_STORAGE_CIPHER=aes-256-gcm`.
+Evidence: `/tmp/keyloom-hierarchy-sdk-live.log`. WASM executes its generated
+module and Fetch adapter under Node; production browser TLS/CORS qualification
+remains separate.
+
+## Live operator key-lifecycle boundary — 20 December 2026
+
+The six-runtime matrix now rotates service storage and performs verified rekeying
+between SDK production and cross-runtime verification. It checks old-quorum
+rejection and replacement-quorum unsealing before consuming all existing
+signatures and encryption packets. This exercises unchanged customer identities
+and private-key contents across both key-maintenance workflows. The same runner
+is used by CI for default ChaCha and explicit AES storage. See service validation
+for final evidence and the remaining production review gates.
+
+Final evidence: `/tmp/keyloom-lifecycle-sdk-final.log` passed both storage choices.
+Each run completed 72 cross-runtime signature checks, 144 decryption checks and
+all six sealed-state checks after rotation and verified rekeying; 330 customer
+requests were inspected with no document plaintext upload observed.
+
+## Renewable JWT credential matrix — 20 December 2026
+
+All six runtimes passed with per-request credential getters, a purpose-bound
+workload JWT and distinct MFA-backed operator identities. Between production
+and verification, the fixture rotates storage, rekeys with replacement proof,
+rejects old shares, replaces the workload token file and locally revokes the
+original token. Every SDK then verifies existing signatures and decrypts packets
+using the replacement credential. Both storage choices passed: 72 signature
+checks, 144 decryption checks, 330 inspected requests and all sealed-state checks
+per run, with no observed document plaintext upload. Getter rotation and invalid
+value cases also pass for each runtime. Evidence:
+`/tmp/keyloom-identity-sdk-live.log`, `/tmp/keyloom-identity-sdk-lint.log`.
+
+Issuers/credential agents perform renewal; SDK getters read bounded local state
+and fail closed without credential fallback. These runs use a public test issuer
+and Node/WASM, not a real vendor login or production browser gateway.
+
+## Integrated Raft live matrix
+
+Set `KEYLOOM_RAFT=1` for `sdk/tests/run_live.py` to run three actual service
+processes with pinned mutual TLS and per-node durable storage. Build the
+`identity-test-issuer` example and set `KEYLOOM_JWT_ALGORITHM=ML-DSA-87` for PQC
+credentials. The fixture unseals standbys, kills the leader after packet
+production, rotates/rekeys on the elected replacement, restarts/catches up the
+failed process, unseals current keyrings, then forces another leader failure.
+All six SDKs verify cross-language artifacts with refreshed credentials against
+the new leader, while the previous credential remains revoked. The final seal
+check is local to the addressed pod. Run separately with default ChaCha storage
+and `KEYLOOM_STORAGE_CIPHER=aes-256-gcm`. These tests use disposable public TLS
+issuer fixtures; they do not qualify production PKI, gateways or Kubernetes HA.
+
+For the additional hardened-process smoke, `KEYLOOM_REQUIRE_HARDENING=1` starts
+the three fixture services without the development bypass. It requires Linux
+memory-lock capability and an unlimited memory-lock allowance. This is separate
+from the default disposable SDK fixture and from qualification of production
+UIDs, volumes, PKI and orchestration.
+## Protected key-record storage — 20 December 2026
+
+The six-SDK live matrix passed against protected record format 1 and its
+authenticated key inventory on three Raft service processes, separately for
+default ChaCha20-Poly1305 and explicit AES-256-GCM storage. Each run passed 72
+cross-runtime signature checks, 144 decryption checks, 330 inspected requests,
+two forced leader failovers, rotation/rekey and credential revocation/refresh.
+All six runtimes passed sealed-state checks; no document plaintext upload was
+observed. Evidence: `/tmp/keyloom-capability-sdk-live.log`. Earlier development
+databases require reset for this format. WASM ran under Node; browser TLS/CORS
+qualification remains separate. See [QA handoff](../docs/qa-handoff.md).
+## Recovery control plane and shared cluster fixtures — 20 December 2026
+
+Both six-runtime live matrices passed with the current recovery-enabled-capable
+service, ML-DSA-87 JWTs and three Raft processes. Each cipher run passed 72
+cross-runtime signature checks, 144 decryptions, 330 inspected requests, two
+forced leader failovers, key maintenance, credential refresh and sealed-state
+handling. Recovery remains an explicit deployment opt-in, not a workload-SDK
+privilege. No document plaintext upload was observed.
+
+The shared fixture now polls dedicated majority-confirmed readiness and checks
+standby unseal progress before retrying uncertain responses. The SDK image
+explicitly builds the test issuer example for fresh post-quantum JWT runs.
+Both hardened Linux three-process authorization-recovery drills also passed,
+including full operator lockout, persistent denials, durable receipts and
+same-process leadership-term replay rejection. Evidence:
+`/tmp/keyloom-recovery-sdk-hardened-final.log`. See
+[QA instructions](../docs/qa-handoff.md) and the
+[recovery runbook](../docs/authorization-recovery.md). Browser qualification
+remains separate from WASM execution under Node.
+## Version-5 hierarchy and purpose keys — 20 December 2026
+
+Both six-runtime live matrices passed against hierarchy 5/keyring 2, where record
+encryption, inventory authentication and public-key indexing use independent
+random keys. Each cipher run passed 72 cross-runtime signatures, 144 decryptions,
+330 inspected requests, two forced leader failovers, storage rotation/rekey,
+credential refresh and all six sealed-state checks. No document plaintext upload
+was observed. Both hardened recovery drills also passed. Evidence:
+`/tmp/keyloom-purpose-keys-sdk.log`. Customer API/profile and packet formats stay
+unchanged; earlier development databases require reset. WASM ran under Node;
+browser qualification remains separate.
+
+## Bounded source audit delivery and retention — 2026-12-21
+
+Both storage modes passed the hardened optimized three-process Raft matrix with
+an independent local TLS receiver and unchanged source queue limits. Each mode
+passed all six runtimes (including Node WASM), 72 cross-runtime signatures,
+144 decryptions, 330 inspected customer requests, two forced leader losses,
+rotation/rekey, credential refresh and sealed-state checks. No document plaintext
+upload was observed within the inspected request scope.
+
+Before teardown the ChaCha source acknowledged all 1571 committed workload audit
+events and pruned 1516, retaining 55 events/521070 bytes. AES acknowledged 1572,
+pruned 1517 and retained 55 events/520944 bytes. One AES seal response exercised
+the documented nondurable audit fallback after key removal; this is not counted
+as a durable external audit event. Shutdown events appended after the workload
+drain are outside that observation.
+
+The old fixture without a receiver exhausted its 8 MiB pending budget during Go
+verification; that run is not a passed matrix. A subsequent receiver-backed run
+passed customer phases but missed a 180-second final-drain wait and also is not
+counted as fully passed. The fixture now provisions a receiver by default for
+standalone/Raft and permits up to 900 seconds for progressing final drain, with
+30-second numeric progress and failure after a minute without receipt progress.
+Neither per-request deadlines nor source limits were increased. This functional
+wait does not establish throughput or recovery-time service objectives.
+
+The combined final build/live command exited zero. A separate hardened standalone
+check forwarded and pruned ten operator-reset audit events with customer keys
+remaining sealed. The receiver process uses separate generated machine custody
+and loads only the public recipient descriptor. Fixture credentials are disposable;
+no customer data or real credentials were used. Source queues, new private metrics
+and their configuration are documented in the [source queue guide](../docs/audit-outbox.md). Browser,
+gateway, capacity and independent security qualification remain separate.
+
+Evidence: `/tmp/keyloom-outbox-sdk-final.log`,
+`/tmp/keyloom-outbox-standalone-final.log` and the detailed root validation record.
+
+## Node-local audit queue regression
+
+Both hardened three-node storage-mode matrices passed with independently
+provisioned local HTTP-denial state on every node. Each mode passed all six
+runtimes including Node WASM, 72 cross-runtime signatures, 144 decryptions,
+credential revocation/refresh, sealed handling and two forced leader failovers.
+No document plaintext upload was observed within the 330 inspected requests per
+mode. In each mode all 1571 shared audit events were acknowledged, pruning
+through 1516 with 55 retained events. Final live-node local queues also drained:
+ChaCha nodes 1/2 acknowledged 1/16 envelopes; AES nodes 1/3 acknowledged 7/7.
+Neither mode observed a nondurable seal fallback. Abruptly stopped nodes remain
+subject to the collector's documented pre-flush loss window.
+
+The standalone local-audit smoke also passed both ciphers without unsealing
+customer keys, including independent receipt, inspected-file marker absence and
+graceful shutdown. See [local audit procedures](../docs/local-denial-audit.md) and
+[validation scope](../docs/validation.md).
+
+## Receiver retention regression
+
+Both hardened three-node storage modes passed the six-runtime matrix with
+explicit receiver retention (64 records / 1 MiB, protected newest stream tails).
+Each mode passed 72 cross-runtime signatures, 144 decryptions, two forced leader
+failovers, key lifecycle, credential refresh/revocation and sealed handling. No
+document plaintext upload was observed in 330 inspected requests per mode.
+Both receiver archives reached lifetime allocation 1607, retained 64, and
+authorized pruning of 1543 records. ChaCha retained 606757 bytes, AES 606113.
+Source and surviving local queues drained in each mode. One nondurable seal
+fallback was observed in ChaCha and none in AES; this remains outside HTTP-denial
+aggregation and is not durable external audit evidence.
+
+The hardened standalone smoke passed both ciphers with a four-record receiver,
+actual pruning, forced receiver stop/restart at the pinned address and identity,
+queued work during outage, verified stopped checkpoint export and bounded
+maintenance. See [receiver procedures](../docs/audit-receiver-retention.md) and
+[full validation scope](../docs/validation.md).

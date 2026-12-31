@@ -11,10 +11,11 @@ jobs:
         with:
           toolchain: 1.93.1
           components: rustfmt, clippy
+      - run: sudo apt-get update && sudo apt-get install --no-install-recommends -y protobuf-compiler cmake
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --all-features --locked -- -D warnings
-      - run: cargo test --locked -- --test-threads=2
-      - run: cargo test --all-features --locked -- --test-threads=2
+      - run: cargo test --locked -- --test-threads=1
+      - run: cargo test --all-features --locked -- --test-threads=1
       - run: docker build -t pqc-service:ci .
   sdk:
     runs-on: ubuntu-24.04
@@ -41,6 +42,7 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
+      - run: sudo apt-get update && sudo apt-get install --no-install-recommends -y protobuf-compiler cmake
       - run: python -m pip install --upgrade pip
       - run: python -m pip install ./sdk/python pip-audit
       - run: pip-audit
@@ -55,8 +57,13 @@ jobs:
       - run: cargo clippy --manifest-path sdk/rust/Cargo.toml --all-targets --locked -- -D warnings
       - run: cargo test --manifest-path sdk/rust/Cargo.toml --locked
       - run: mvn -B -f sdk/java/pom.xml test
-      - run: cargo build --locked --features operator-cli
+      - run: cargo build --locked --features operator-cli --bins --example identity-test-issuer
+      - run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - run: sh sdk/rust/wasm/build.sh
       - run: python sdk/tests/run_live.py
+      - run: KEYLOOM_STORAGE_CIPHER=aes-256-gcm python sdk/tests/run_live.py
+      - run: KEYLOOM_RAFT=1 KEYLOOM_JWT_ALGORITHM=ML-DSA-87 python sdk/tests/run_live.py
+      - run: KEYLOOM_RAFT=1 KEYLOOM_JWT_ALGORITHM=ML-DSA-87 KEYLOOM_STORAGE_CIPHER=aes-256-gcm python sdk/tests/run_live.py
   wasm:
     runs-on: ubuntu-24.04
     steps:

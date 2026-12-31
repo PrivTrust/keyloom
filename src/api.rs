@@ -7,7 +7,7 @@ use crate::{
 use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, MatchedPath, Path, Request, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -36,6 +36,7 @@ pub struct Principal {
     pub window: Mutex<(Instant, u32)>,
 }
 pub struct App {
+    pub identities: crate::identity::IdentityManager,
     pub registry: Registry,
     pub store: Store,
     pub principals: Vec<Principal>,
@@ -64,6 +65,7 @@ pub fn router(app: Arc<App>) -> Router {
         .max()
         .unwrap_or(8192);
     Router::new()
+        .route("/v1/auth/whoami", get(whoami))
         .route("/v1/profiles", get(profiles))
         .route("/v1/keys", post(create))
         .route(
@@ -91,7 +93,21 @@ pub fn router(app: Arc<App>) -> Router {
         .fallback(|| async { error(StatusCode::NOT_FOUND, "not_found") })
         .layer(DefaultBodyLimit::max(100_000))
         .layer(middleware::from_fn_with_state(app.clone(), boundary))
+        .layer(middleware::from_fn_with_state(
+            app.clone(),
+            crate::denial_audit::customer_boundary,
+        ))
+        .layer(middleware::from_fn_with_state(
+            app.clone(),
+            observe_customer,
+        ))
         .with_state(app)
+}
+async fn observe_customer(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
+    let observation = app.store.customer_metrics.start();
+    let response = next.run(request).await;
+    observation.finish(response.status().as_u16());
+    response
 }
 pub const ERROR_CODES: &[&str] = &[
     "forbidden",
@@ -110,7 +126,11 @@ pub const ERROR_CODES: &[&str] = &[
 ];
 fn error(status: StatusCode, code: &str) -> Response {
     debug_assert!(ERROR_CODES.contains(&code), "undeclared API error code");
-    (status, Json(json!({"api_version":"v1", "error":code}))).into_response()
+    let mut response = (status, Json(json!({"api_version":"v1", "error":code}))).into_response();
+    response
+        .extensions_mut()
+        .insert(crate::denial_audit::Kind::classify(status, Some(code)));
+    response
 }
 fn now() -> u64 {
     SystemTime::now()
@@ -118,12 +138,14 @@ fn now() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
-fn authenticate(app: &App, headers: &HeaderMap) -> Option<usize> {
-    let token = headers
-        .get(header::AUTHORIZATION)?
-        .to_str()
-        .ok()?
-        .strip_prefix("Bearer ")?;
+fn authenticate(app: &App, token: &str) -> Option<(usize, crate::identity::Authorization)> {
+    if app.identities.enabled() {
+        let auth = app
+            .identities
+            .authenticate(token, crate::identity::Kind::Workload)?;
+        let index = app.principals.iter().position(|p| p.id == auth.id)?;
+        return Some((index, auth));
+    }
     if token.len() < 32 || token.len() > 256 {
         return None;
     }
@@ -135,22 +157,82 @@ fn authenticate(app: &App, headers: &HeaderMap) -> Option<usize> {
             found = Some(i);
         }
     }
-    found
+    found.map(|index| {
+        (
+            index,
+            crate::identity::Authorization::development_workload(&app.principals[index].id),
+        )
+    })
 }
 async fn boundary(State(app): State<Arc<App>>, mut request: Request, next: Next) -> Response {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let deadline = request
+        .extensions()
+        .get::<crate::cluster::customer_forward::Forwarded>()
+        .map(|forwarded| forwarded.deadline)
+        .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(15));
     let request_id = match crypto::random::<16>() {
         Ok(b) => hex(&b),
         Err(_) => return error(StatusCode::SERVICE_UNAVAILABLE, "randomness_unavailable"),
     };
-    let Some(index) = authenticate(&app, request.headers()) else {
-        eprintln!(
-            "{}",
-            json!({"timestamp":now(),"request_id":request_id,"outcome":"unauthorized"})
+    let Ok(permit) = app.http_capacity.clone().try_acquire_owned() else {
+        return error(StatusCode::TOO_MANY_REQUESTS, "overloaded");
+    };
+    let leader_only = !replica_read(&request);
+    let forward = app
+        .store
+        .cluster()
+        .filter(|node| leader_only && !node.status().is_leader);
+    if forward.is_some()
+        && request
+            .extensions()
+            .get::<crate::cluster::customer_forward::Forwarded>()
+            .is_some()
+    {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+    }
+    if crate::cluster::preflight(app.clone(), leader_only && forward.is_none())
+        .await
+        .is_err()
+    {
+        return error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            if app.store.is_available() {
+                "unavailable"
+            } else {
+                "sealed"
+            },
         );
+    }
+    let token = Zeroizing::new(
+        request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .unwrap_or("")
+            .to_string(),
+    );
+    let (authenticated, permit) = if app.identities.enabled() {
+        let verifier = app.clone();
+        match tokio::time::timeout_at(
+            deadline,
+            tokio::task::spawn_blocking(move || (authenticate(&verifier, &token), permit)),
+        )
+        .await
+        {
+            Ok(Ok(result)) => result,
+            _ => return error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+        }
+    } else {
+        (authenticate(&app, &token), permit)
+    };
+    let Some((index, authorization)) = authenticated else {
         return error(StatusCode::UNAUTHORIZED, "unauthorized");
     };
-    if !app.store.is_available() {
+    if !app.store.cluster_customer_allowed() {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "sealed");
+    }
+    if !app.store.is_available() && request.uri().path() != "/v1/auth/whoami" {
         return error(StatusCode::SERVICE_UNAVAILABLE, "sealed");
     }
     let p = &app.principals[index];
@@ -162,17 +244,10 @@ async fn boundary(State(app): State<Arc<App>>, mut request: Request, next: Next)
             *window = (Instant::now(), 0);
         }
         if window.1 >= p.requests_per_minute {
-            eprintln!(
-                "{}",
-                json!({"timestamp":now(),"request_id":request_id,"caller":p.id,"tenant":p.tenant,"outcome":"rate_limited"})
-            );
             return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
         }
         window.1 += 1;
     }
-    let Ok(permit) = app.http_capacity.clone().try_acquire_owned() else {
-        return error(StatusCode::TOO_MANY_REQUESTS, "overloaded");
-    };
     // Authorize key/profile/input mode before any JSON/body extractor is invoked.
     // This prevents raw-message routes from parsing bodies for digest-only keys.
     let route = request
@@ -189,10 +264,15 @@ async fn boundary(State(app): State<Arc<App>>, mut request: Request, next: Next)
         };
         let a = app.clone();
         let audit_request = request_id.clone();
+        let authorization = authorization.clone();
         let task = tokio::task::spawn_blocking(move || {
+            let _timing = crate::telemetry::SlowStage::new("customer_authorization");
             let _permit = task_permit;
             let p = &a.principals[index];
             let check = || {
+                if !a.identities.revalidate(&authorization) {
+                    return Err(StatusCode::UNAUTHORIZED);
+                }
                 let checked = if !p.operations.contains(operation) {
                     Err(StatusCode::FORBIDDEN)
                 } else {
@@ -217,6 +297,7 @@ async fn boundary(State(app): State<Arc<App>>, mut request: Request, next: Next)
                 return error(
                     status,
                     match status {
+                        StatusCode::UNAUTHORIZED => "unauthorized",
                         StatusCode::NOT_FOUND => "not_found",
                         StatusCode::CONFLICT => "key_disabled",
                         StatusCode::SERVICE_UNAVAILABLE if !app.store.is_available() => "sealed",
@@ -229,11 +310,38 @@ async fn boundary(State(app): State<Arc<App>>, mut request: Request, next: Next)
             Err(_) => return error(StatusCode::REQUEST_TIMEOUT, "request_timeout"),
         }
     }
+    if let Some(node) = forward {
+        if request.extensions().get::<MatchedPath>().is_none() {
+            return error(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+        }
+        let epoch = app.store.epoch();
+        return match node.forward_customer(request, deadline).await {
+            Ok(response)
+                if app.store.is_available()
+                    && app.store.epoch() == epoch
+                    && !node.status().faulted =>
+            {
+                response
+            }
+            Ok(_) => error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+            Err(status) => error(
+                status,
+                match status {
+                    StatusCode::TOO_MANY_REQUESTS => "overloaded",
+                    StatusCode::REQUEST_TIMEOUT => "request_timeout",
+                    StatusCode::PAYLOAD_TOO_LARGE => "payload_too_large",
+                    StatusCode::UNAUTHORIZED => "unauthorized",
+                    StatusCode::BAD_REQUEST => "invalid_request",
+                    _ => "unavailable",
+                },
+            ),
+        };
+    }
     // Do not log headers, request bodies, arbitrary paths, query strings, or crypto outputs.
     let method = request.method().to_string();
     request
         .extensions_mut()
-        .insert(Caller(index, request_id.clone()));
+        .insert(Caller(index, request_id.clone(), authorization));
     let mut response = match tokio::time::timeout_at(deadline, next.run(request)).await {
         Ok(r) => r,
         Err(_) => error(StatusCode::REQUEST_TIMEOUT, "request_timeout"),
@@ -255,6 +363,17 @@ async fn boundary(State(app): State<Arc<App>>, mut request: Request, next: Next)
             },
         );
     }
+    if let Err((status, code)) = response_preflight(
+        deadline,
+        crate::cluster::preflight(app.clone(), leader_only),
+    )
+    .await
+    {
+        return error(status, code);
+    }
+    if !app.store.cluster_customer_allowed() {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "sealed");
+    }
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
@@ -264,11 +383,25 @@ async fn boundary(State(app): State<Arc<App>>, mut request: Request, next: Next)
     response
         .headers_mut()
         .insert("x-request-id", request_id.parse().unwrap());
-    eprintln!(
-        "{}",
-        json!({"timestamp":now(),"request_id":request_id,"caller":p.id,"tenant":p.tenant,"method":method,"status":response.status().as_u16()})
-    );
+    if response.status().is_success() {
+        eprintln!(
+            "{}",
+            json!({"timestamp":now(),"request_id":request_id,"caller":p.id,"tenant":p.tenant,"method":method,"status":response.status().as_u16()})
+        );
+    }
     response
+}
+// Only explicitly classified read handlers may execute on a replica. Unknown
+// paths and future routes retain leader-only admission by default.
+fn replica_read(request: &Request) -> bool {
+    request.method() == axum::http::Method::GET
+        && matches!(
+            request
+                .extensions()
+                .get::<MatchedPath>()
+                .map(MatchedPath::as_str),
+            Some("/v1/profiles" | "/v1/keys/{id}" | "/v1/auth/whoami")
+        )
 }
 fn route_operation(route: &str) -> Option<&'static str> {
     match route {
@@ -282,7 +415,20 @@ fn route_operation(route: &str) -> Option<&'static str> {
     }
 }
 #[derive(Clone)]
-struct Caller(usize, String);
+struct Caller(usize, String, crate::identity::Authorization);
+async fn response_preflight(
+    deadline: tokio::time::Instant,
+    verification: impl std::future::Future<Output = Result<(), &'static str>>,
+) -> Result<(), (StatusCode, &'static str)> {
+    if tokio::time::Instant::now() >= deadline {
+        return Err((StatusCode::REQUEST_TIMEOUT, "request_timeout"));
+    }
+    match tokio::time::timeout_at(deadline, verification).await {
+        Ok(Ok(())) if tokio::time::Instant::now() < deadline => Ok(()),
+        Ok(Err(_)) => Err((StatusCode::SERVICE_UNAVAILABLE, "unavailable")),
+        _ => Err((StatusCode::REQUEST_TIMEOUT, "request_timeout")),
+    }
+}
 fn hex(b: &[u8]) -> String {
     b.iter().map(|v| format!("{v:02x}")).collect()
 }
@@ -298,7 +444,9 @@ async fn work<F>(
     f: F,
 ) -> Response
 where
-    F: FnOnce(&App, &Principal) -> Result<Value, StatusCode> + Send + 'static,
+    F: FnOnce(&App, &Principal, &crate::audit::Completion) -> Result<Value, StatusCode>
+        + Send
+        + 'static,
 {
     let lock_id = id.filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()));
     // Replacement registration locks the old key, but its completion audit must
@@ -315,14 +463,24 @@ where
     };
     let state = app.clone();
     let result = tokio::task::spawn_blocking(move || {
+        let _timing = crate::telemetry::SlowStage::new("customer_operation");
         let _permit = permit;
         let p = &app.principals[caller.0];
         let execute = || {
+        if !app.identities.revalidate(&caller.2){return Err(StatusCode::UNAUTHORIZED);}
         internal(app.store.audit(&json!({"timestamp":now(),"request_id":caller.1,"caller":p.id,"tenant":p.tenant,"operation":operation,"key_id":id,"key_version":1,"state":"started"})))?;
-        let result = if !p.operations.contains(operation) { Err(StatusCode::FORBIDDEN) } else { f(&app,p) };
+        let mutation = matches!(operation, "create" | "rotate" | "register-public" | "disable" | "delete");
+        let completion = internal(crate::audit::Completion::new(json!({"request_id":caller.1,"caller":p.id,"tenant":p.tenant,"operation":operation,"state":"completed","status":200})))?;
+        let result = if !p.operations.contains(operation) { Err(StatusCode::FORBIDDEN) } else { f(&app,p,&completion) };
+        if mutation && result.is_ok() && !completion.committed() { return Err(StatusCode::SERVICE_UNAVAILABLE); }
         let completed=json!({"timestamp":now(),"request_id":caller.1,"caller":p.id,"tenant":p.tenant,"operation":operation,"key_id":id.as_ref().map(|s|json!(s)).or_else(||result.as_ref().ok().and_then(|v|v.get("key_id").cloned())),"key_version":1,"state":"completed","status":result.as_ref().map(|_|200u16).unwrap_or_else(|s|s.as_u16()),"profile_revision":result.as_ref().ok().and_then(|v|v.get("profile_revision")),"profile_id":result.as_ref().ok().and_then(|v|v.get("profile_id"))});
-        internal(app.store.audit(&completed))?;
-        eprintln!("{}", json!({"timestamp":now(),"request_id":caller.1,"caller":p.id,"tenant":p.tenant,"operation":operation,"key_id":id,"outcome":if result.is_ok(){"allowed"}else{"rejected"}}));
+        if !mutation || result.is_err() {
+            let mut completed = completed;
+            // A failed request is not evidence that an uncertain consensus commit rolled back.
+            if mutation { completed["state"] = json!("request_failed"); }
+            internal(app.store.audit(&completed))?;
+        }
+        if result.is_ok() {eprintln!("{}", json!({"timestamp":now(),"request_id":caller.1,"caller":p.id,"tenant":p.tenant,"operation":operation,"key_id":id,"outcome":"allowed"}));}
         result
         };
         internal(app.operation_lock.run(
@@ -338,6 +496,7 @@ where
             s,
             match s {
                 StatusCode::FORBIDDEN => "forbidden",
+                StatusCode::UNAUTHORIZED => "unauthorized",
                 StatusCode::NOT_FOUND => "not_found",
                 StatusCode::CONFLICT => "key_disabled",
                 StatusCode::BAD_REQUEST => "invalid_request",
@@ -421,7 +580,7 @@ async fn profiles(
     State(app): State<Arc<App>>,
     axum::Extension(c): axum::Extension<Caller>,
 ) -> Response {
-    work(app, c, "profiles", None, |a, p| {
+    work(app, c, "profiles", None, |a, p, _completion| {
         let visible: Vec<_> = a.registry.profiles.iter().filter(|v| p.profiles.contains(&v.id)).collect();
         let catalog: Vec<_> = visible.iter().map(|v| json!({
             "profile": v, "description": v.description(),
@@ -449,6 +608,7 @@ fn create_key(
     p: &Principal,
     req: Create,
     replaces: Option<String>,
+    completion: &crate::audit::Completion,
 ) -> Result<Value, StatusCode> {
     if !p.profiles.contains(&req.profile_id) {
         return Err(StatusCode::FORBIDDEN);
@@ -476,7 +636,7 @@ fn create_key(
         replaces,
     };
     let response = metadata(&m, false);
-    internal(a.store.insert(m, &secret))?;
+    internal(a.store.insert_audited(m, &secret, completion))?;
     Ok(response)
 }
 async fn create(
@@ -484,8 +644,8 @@ async fn create(
     axum::Extension(c): axum::Extension<Caller>,
     Json(req): Json<Create>,
 ) -> Response {
-    work(a, c, "create", None, move |a, p| {
-        create_key(a, p, req, None)
+    work(a, c, "create", None, move |a, p, _completion| {
+        create_key(a, p, req, None, _completion)
     })
     .await
 }
@@ -495,10 +655,16 @@ async fn rotate(
     Path(id): Path<String>,
     Json(req): Json<Create>,
 ) -> Response {
-    work(a, c, "rotate", Some(id.clone()), move |a, p| {
-        key(a, p, &id, "rotate")?;
-        create_key(a, p, req, Some(id))
-    })
+    work(
+        a,
+        c,
+        "rotate",
+        Some(id.clone()),
+        move |a, p, _completion| {
+            key(a, p, &id, "rotate")?;
+            create_key(a, p, req, Some(id), _completion)
+        },
+    )
     .await
 }
 async fn public_key(
@@ -506,10 +672,16 @@ async fn public_key(
     axum::Extension(c): axum::Extension<Caller>,
     Path(id): Path<String>,
 ) -> Response {
-    work(a, c, "public-key", Some(id.clone()), move |a, p| {
-        let r = key(a, p, &id, "public-key")?;
-        Ok(metadata(&r.metadata, r.disabled))
-    })
+    work(
+        a,
+        c,
+        "public-key",
+        Some(id.clone()),
+        move |a, p, _completion| {
+            let r = key(a, p, &id, "public-key")?;
+            Ok(metadata(&r.metadata, r.disabled))
+        },
+    )
     .await
 }
 async fn disable(
@@ -517,11 +689,17 @@ async fn disable(
     axum::Extension(c): axum::Extension<Caller>,
     Path(id): Path<String>,
 ) -> Response {
-    work(a, c, "disable", Some(id.clone()), move |a, p| {
-        key(a, p, &id, "disable")?;
-        internal(a.store.disable(&p.tenant, &id))?;
-        Ok(json!({"api_version":"v1","disabled":true}))
-    })
+    work(
+        a,
+        c,
+        "disable",
+        Some(id.clone()),
+        move |a, p, _completion| {
+            key(a, p, &id, "disable")?;
+            internal(a.store.disable_audited(&p.tenant, &id, _completion))?;
+            Ok(json!({"api_version":"v1","disabled":true}))
+        },
+    )
     .await
 }
 async fn delete(
@@ -529,14 +707,20 @@ async fn delete(
     axum::Extension(c): axum::Extension<Caller>,
     Path(id): Path<String>,
 ) -> Response {
-    work(a, c, "delete", Some(id.clone()), move |a, p| {
-        let r = key(a, p, &id, "delete")?;
-        if !r.disabled {
-            return Err(StatusCode::CONFLICT);
-        }
-        internal(a.store.delete(&p.tenant, &id))?;
-        Ok(json!({"api_version":"v1","deleted":true}))
-    })
+    work(
+        a,
+        c,
+        "delete",
+        Some(id.clone()),
+        move |a, p, _completion| {
+            let r = key(a, p, &id, "delete")?;
+            if !r.disabled {
+                return Err(StatusCode::CONFLICT);
+            }
+            internal(a.store.delete_audited(&p.tenant, &id, _completion))?;
+            Ok(json!({"api_version":"v1","deleted":true}))
+        },
+    )
     .await
 }
 #[derive(Deserialize, zeroize::ZeroizeOnDrop)]
@@ -587,7 +771,7 @@ async fn sign(
     Path(id): Path<String>,
     Json(req): Json<Message>,
 ) -> Response {
-    work(a,c,"sign",Some(id.clone()),move |a,p| { let r=key(a,p,&id,"sign")?; if r.metadata.profile.algorithm.is_kem() {return Err(StatusCode::BAD_REQUEST)} let msg=purpose_message(&req.message,&r.metadata.profile)?; let sig=internal(crypto::sign_for(&r.metadata.profile.algorithm, &r.secret,&msg,r.metadata.profile.context.as_bytes()))?; Ok(json!({"api_version":"v1","key_id":id,"profile_revision":r.metadata.profile.revision,"signature":B64.encode(sig)})) }).await
+    work(a,c,"sign",Some(id.clone()),move |a,p,_completion| { let r=key(a,p,&id,"sign")?; if r.metadata.profile.algorithm.is_kem() {return Err(StatusCode::BAD_REQUEST)} let msg=purpose_message(&req.message,&r.metadata.profile)?; let sig=internal(crypto::sign_for(&r.metadata.profile.algorithm, &r.secret,&msg,r.metadata.profile.context.as_bytes()))?; Ok(json!({"api_version":"v1","key_id":id,"profile_revision":r.metadata.profile.revision,"signature":B64.encode(sig)})) }).await
 }
 async fn verify(
     State(a): State<Arc<App>>,
@@ -595,23 +779,29 @@ async fn verify(
     Path(id): Path<String>,
     Json(req): Json<Verify>,
 ) -> Response {
-    work(a, c, "verify", Some(id.clone()), move |a, p| {
-        let r = key(a, p, &id, "verify")?;
-        if r.metadata.profile.algorithm.is_kem() {
-            return Err(StatusCode::BAD_REQUEST);
-        }
-        let msg = purpose_message(&req.message, &r.metadata.profile)?;
-        let sig = decode(&req.signature)?;
-        let valid = crypto::verify_for(
-            &r.metadata.profile.algorithm,
-            &r.metadata.public_key,
-            &msg,
-            &sig,
-            r.metadata.profile.context.as_bytes(),
-        )
-        .map_err(|_| StatusCode::BAD_REQUEST)?;
-        Ok(json!({"api_version":"v1","valid":valid}))
-    })
+    work(
+        a,
+        c,
+        "verify",
+        Some(id.clone()),
+        move |a, p, _completion| {
+            let r = key(a, p, &id, "verify")?;
+            if r.metadata.profile.algorithm.is_kem() {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            let msg = purpose_message(&req.message, &r.metadata.profile)?;
+            let sig = decode(&req.signature)?;
+            let valid = crypto::verify_for(
+                &r.metadata.profile.algorithm,
+                &r.metadata.public_key,
+                &msg,
+                &sig,
+                r.metadata.profile.context.as_bytes(),
+            )
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+            Ok(json!({"api_version":"v1","valid":valid}))
+        },
+    )
     .await
 }
 #[derive(Deserialize)]
@@ -627,7 +817,7 @@ async fn encapsulate(
         return error(StatusCode::BAD_REQUEST, "invalid_request");
     }
 
-    work(a, c, "encapsulate", Some(id.clone()), move |a, p| {
+    work(a, c, "encapsulate", Some(id.clone()), move |a, p, _completion| {
         let r = key(a, p, &id, "encapsulate")?;
         if !r.metadata.profile.algorithm.is_kem() {
             return Err(StatusCode::BAD_REQUEST);
@@ -643,7 +833,7 @@ async fn decapsulate(
     Path(id): Path<String>,
     Json(req): Json<Ciphertext>,
 ) -> Response {
-    work(a, c, "decapsulate", Some(id.clone()), move |a, p| {
+    work(a, c, "decapsulate", Some(id.clone()), move |a, p, _completion| {
         let r = key(a, p, &id, "decapsulate")?;
         if !r.metadata.profile.algorithm.is_kem() {
             return Err(StatusCode::BAD_REQUEST);
@@ -676,7 +866,7 @@ async fn register_public(
         c,
         "register-public",
         req.replaces.clone(),
-        move |a, p| {
+        move |a, p, _completion| {
             if !p.profiles.contains(&req.profile_id) {
                 return Err(StatusCode::FORBIDDEN);
             }
@@ -714,7 +904,7 @@ async fn register_public(
             };
             let response = metadata(&m, false);
             // Authenticated public-only record: no private key is generated, imported, or retained.
-            internal(a.store.insert(m, &[]))?;
+            internal(a.store.insert_audited(m, &[], _completion))?;
             Ok(response)
         },
     )
@@ -753,7 +943,7 @@ async fn sign_digest(
     Path(id): Path<String>,
     Json(req): Json<DigestRequest>,
 ) -> Response {
-    work(a,c,"sign-digest",Some(id.clone()),move |a,p| {
+    work(a,c,"sign-digest",Some(id.clone()),move |a,p,_completion| {
         let r=key(a,p,&id,"sign-digest")?;
         let DigestInput{digest:value,signing_input:input}=digest_input(&r,&req.digest)?;
         let signature=internal(crypto::sign_for(&r.metadata.profile.algorithm, &r.secret,&input,r.metadata.profile.context.as_bytes()))?;
@@ -766,7 +956,7 @@ async fn verify_digest(
     Path(id): Path<String>,
     Json(req): Json<DigestVerifyRequest>,
 ) -> Response {
-    work(a,c,"verify-digest",Some(id.clone()),move |a,p| {
+    work(a,c,"verify-digest",Some(id.clone()),move |a,p,_completion| {
         let r=key(a,p,&id,"verify-digest")?;
         let DigestInput{signing_input:input,..}=digest_input(&r,&req.digest)?;
         if req.signature.len() > r.metadata.profile.algorithm.descriptor().signature_bytes.unwrap_or(0).div_ceil(3) * 4 {return Err(StatusCode::BAD_REQUEST);}
@@ -774,4 +964,109 @@ async fn verify_digest(
         let valid=crypto::verify_for(&r.metadata.profile.algorithm, &r.metadata.public_key,&input,&signature,r.metadata.profile.context.as_bytes()).map_err(|_|StatusCode::BAD_REQUEST)?;
         Ok(json!({"api_version":"v1","key_id":id,"profile_id":r.metadata.profile.id,"profile_revision":r.metadata.profile.revision,"profile_configuration":r.metadata.profile,"signature_format":digest::FORMAT,"valid":valid}))
     }).await
+}
+
+async fn whoami(
+    State(app): State<Arc<App>>,
+    axum::Extension(caller): axum::Extension<Caller>,
+) -> Response {
+    if !app.identities.revalidate(&caller.2) {
+        return error(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    Json(json!({"api_version":"v1","identity":caller.2.id,"kind":"workload","credential_id":caller.2.credential_id,"expires_at":caller.2.expires_at})).into_response()
+}
+
+#[cfg(test)]
+mod telemetry_tests {
+    use super::*;
+    use axum::body::Body;
+    use tower::ServiceExt;
+    #[tokio::test]
+    async fn final_majority_gate_honors_the_remaining_request_deadline() {
+        let timeout = Err((StatusCode::REQUEST_TIMEOUT, "request_timeout"));
+        assert_eq!(
+            response_preflight(tokio::time::Instant::now(), async { Ok(()) }).await,
+            timeout
+        );
+        assert_eq!(
+            response_preflight(
+                tokio::time::Instant::now() + Duration::from_millis(5),
+                std::future::pending::<Result<(), &'static str>>()
+            )
+            .await,
+            timeout
+        );
+        assert_eq!(
+            response_preflight(
+                tokio::time::Instant::now() + Duration::from_secs(1),
+                async { Ok(()) }
+            )
+            .await,
+            Ok(())
+        );
+        assert_eq!(
+            response_preflight(
+                tokio::time::Instant::now() + Duration::from_secs(1),
+                async { Err("no majority") }
+            )
+            .await,
+            Err((StatusCode::SERVICE_UNAVAILABLE, "unavailable"))
+        );
+    }
+
+    #[tokio::test]
+    async fn canceled_http_handler_releases_observation_without_claiming_a_response() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("telemetry.sqlite");
+        let registry: Registry = serde_json::from_value(
+            serde_json::from_str::<Value>(include_str!("../config/example.json")).unwrap()
+                ["registry"]
+                .clone(),
+        )
+        .unwrap();
+        let store = Store::open(
+            &path,
+            Zeroizing::new([7; 32]),
+            &registry,
+            crate::test_support::identity(&path),
+        )
+        .unwrap();
+        let app = Arc::new(App {
+            store,
+            registry,
+            identities: Default::default(),
+            principals: vec![],
+            capacity: Arc::new(Semaphore::new(1)),
+            http_capacity: Arc::new(Semaphore::new(1)),
+            operation_lock: Default::default(),
+        });
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let signal = entered.clone();
+        let routes = Router::new()
+            .route(
+                "/slow",
+                get(move || async move {
+                    signal.notify_one();
+                    std::future::pending::<Response>().await
+                }),
+            )
+            .layer(middleware::from_fn_with_state(
+                app.clone(),
+                observe_customer,
+            ));
+        let request = Request::builder().uri("/slow").body(Body::empty()).unwrap();
+        let client = tokio::spawn(async move { routes.oneshot(request).await });
+        tokio::time::timeout(Duration::from_secs(2), entered.notified())
+            .await
+            .unwrap();
+        assert_eq!(app.store.customer_metrics.snapshot().in_flight, 1);
+        client.abort();
+        assert!(client.await.unwrap_err().is_cancelled());
+        let sample = app.store.customer_metrics.snapshot();
+        assert_eq!(sample.requests_started_total, 1);
+        assert_eq!(sample.handlers_abandoned_total, 1);
+        assert_eq!(sample.responses_completed_total, 0);
+        assert_eq!(sample.completed_duration_cumulative_buckets, [0; 8]);
+        assert_eq!(sample.in_flight, 0);
+    }
 }

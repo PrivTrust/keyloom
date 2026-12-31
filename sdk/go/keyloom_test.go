@@ -158,7 +158,10 @@ func TestLive(t *testing.T) {
 		t.Skip("live service fixture not requested")
 	}
 	cfg := load(t, path)
-	c, e := NewClient("http://localhost", str(cfg, "token"), Options{UnixSocket: str(cfg, "socket")})
+	c, e := NewClient("http://localhost", str(cfg, "token"), Options{TokenProvider: func(ctx context.Context) (string, error) {
+		b, e := os.ReadFile(cfg["token_file"].(string))
+		return strings.TrimSpace(string(b)), e
+	}, UnixSocket: str(cfg, "socket")})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -283,4 +286,31 @@ func must64(t *testing.T, s string) []byte {
 		t.Fatal(e)
 	}
 	return b
+}
+
+func TestRotatingCredentialProvider(t *testing.T) {
+	token := "first-credential"
+	seen := []string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Header.Get("Authorization"))
+		w.Write([]byte(`{"api_version":"v1","profiles":[]}`))
+	}))
+	defer server.Close()
+	client, err := NewClient(server.URL, "", Options{AllowInsecureHTTP: true, TokenProvider: func(ctx context.Context) (string, error) { return token, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"first-credential", "second-credential"} {
+		token = value
+		if _, err = client.Profiles(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	token = "invalid\ncredential"
+	if _, err = client.Profiles(context.Background()); !errors.Is(err, ErrProtocol) {
+		t.Fatal("invalid credential accepted")
+	}
+	if len(seen) != 2 || seen[0] != "Bearer first-credential" || seen[1] != "Bearer second-credential" {
+		t.Fatal("credential not refreshed")
+	}
 }

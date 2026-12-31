@@ -18,13 +18,13 @@ Other normative references include [FIPS 203](https://doi.org/10.6028/NIST.FIPS.
 |---|---|---|
 | Public-key key establishment | ML-KEM-1024 | FIPS 203 primitive; 1568-byte ciphertext; implicit rejection preserved |
 | General signatures | Pure ML-DSA-87 | FIPS 204 context; randomized signing; no HashML-DSA/prehash API |
-| Private-key record encryption | AES-256-GCM | 256-bit key, random 96-bit nonce, 128-bit tag, authenticated metadata, explicit v2 envelope |
+| Private-key record encryption | ChaCha20-Poly1305 by default; AES-256-GCM explicitly selectable | 256-bit key, random 96-bit nonce, 128-bit tag, authenticated metadata, explicit v2 envelope |
 | General application hashing | SHA-384 | Bearer-token hashing uses the approved hash size |
 | Randomness | Fallible Linux OS CSPRNG interface | Good engineering baseline; validated entropy/DRBG boundary **not established** |
 
 The server build enables only the ML-KEM-1024 and ML-DSA-87 library parameter sets. It rejects legacy algorithms even if a caller explicitly asks for an old revision. Archived key material cannot be used for signing, verification, encapsulation, or decapsulation. There is no configuration switch that enables weaker operations.
 
-AES-GCM encryption consumes a persistent usage budget before encryption. Its conservative 2^24-encryption lifetime cap includes the wrapping-key verification record and operations whose subsequent key persistence fails. A unique nonce index detects repetition among retained records. This does not replace correct randomness, key-usage accounting across backups/restores, or per-key isolation across databases. Never reset the budget, reuse a wrapping key for a second database, or create independently writable restored branches with the same wrapping key. Re-encryption under a fresh key and audited operational recovery are required before budget reuse. The storage file's unauthenticated lifecycle/usage counters remain trusted local state; privileged rollback is outside this software boundary.
+The default ChaCha20-Poly1305 storage mode is **not** an AES/CNSA-aligned storage choice. Select `storage_cipher: "aes-256-gcm"` explicitly before initializing a database when AES is required by the intended policy. Selecting AES alone does not establish module or product qualification. Both storage choices use the independent unseal → root → storage-keyring hierarchy, random 96-bit nonces and a conservative persisted 2^24-encryption cap for the active storage key, including its verification record and failed persistence attempts. Each database receives fresh root and storage keys. Do not reset counters or create independently writable copies under the same storage keys. Lifecycle/usage counters remain trusted local state; privileged rollback is outside this boundary.
 
 The standardized ML-KEM/ML-DSA internals use SHA-3/SHAKE as defined by their standards. Those internals must not be replaced with SHA-384. Their standardized internal use is different from choosing an unrelated SHA-3 application hash. The Linux kernel's internal RNG construction also does not become a CMVP-validated CNSA random-bit-generation boundary merely because it supplies these algorithms.
 
@@ -55,23 +55,13 @@ The crypto container has no TCP listener and no outbound network. A trusted loca
 
 API version and algorithm policy remain independent. `/v1` is unchanged. The example configuration retains the original `document-signing` and `session-kem` revision 1 definitions, adds CNSA parameter sets as revision 2, and moves the active mappings to revision 2. Existing key identities, algorithm metadata, and public keys are never rewritten as stronger keys. Rotate them to create real new ML-DSA-87 / ML-KEM-1024 key material.
 
-The old private-key storage format was XChaCha20-Poly1305 with a 24-byte nonce and no v2 storage marker. The server now accepts only authenticated AES-256-GCM storage v2 and refuses a populated legacy database before modifying its schema or interpreting its keys. It never silently tries the legacy cipher. Legacy enum values exist only to retain historical definitions/metadata; the normal server dependency graph and production image exclude the old cipher.
+The current pre-release storage layout is version 4, with an encrypted root key and versioned storage keyring. Direct-key version-2 layouts are rejected; use a fresh development database and initialize it explicitly. No version-2 migration path is provided or required for this development-stage change. Existing files are never automatically deleted or rewritten.
 
-The separate, feature-gated Rust conversion tool provides an explicit **offline** path:
-
-1. Stop the old service and preserve an independently encrypted, consistent backup and its old wrapping-key recovery material.
-2. Prepare a destination configuration containing all historical profile definitions unchanged, the new active revision 2 definitions, a **new database path**, and a **fresh distinct 32-byte wrapping-key file**. Follow the deployment's approved provisioning process; never reuse the old key. Destination storage must not exist.
-3. Build the conversion tool with `cargo build --locked --features legacy-migration --bin pqc-migrate-legacy`.
-4. Run `target/debug/pqc-migrate-legacy SOURCE_CONFIG DESTINATION_CONFIG` under the required Linux memory policy. The optional `--insecure-development` argument is for local tests only.
-5. The tool obtains an exclusive source-service lock, authenticates old ciphertext/metadata, preserves IDs and disabled state, retains historical definitions and audit events, writes new AES-encrypted records, and authenticates destination readback. The source is opened read-only and is not rewritten. Failures remove the newly created destination; the original remains intact. Existing destinations are never overwritten.
-6. Review the migration result in isolation. Start the new service with the destination configuration, retrieve public metadata, and explicitly rotate archived keys using `/v1/keys/{id}/rotate` with the desired active profile. Old keys remain archived; storage conversion alone does not upgrade their algorithms or establish compliance.
-7. Migrate applications and then disable/delete old keys under the approved retention/recovery policy. Protect or destroy old backups and wrapping keys according to that policy; the tool does not destroy them.
-
-The source configuration can still name legacy active revisions because it is read as migration input, not accepted as a running server's policy. Destination policy must pass current CNSA algorithm enforcement. An empty legacy database can be initialized as v2 because it contains no ciphertext, while its historical profile definitions still must be retained. AES-to-AES wrapping-key rotation automation and full approved recovery procedures remain release work; this converter is scoped to the legacy format transition.
+The separately feature-gated historical XChaCha conversion utility remains an offline tool for its older input format. Its current destination uses the default ChaCha20-Poly1305 hierarchy and a fresh unseal key. It is not a version-2 converter, AES storage converter or production recovery workflow. Its `wrapping_key_file` field is tool-specific and must not be included in running-server configuration. Quorum-authorized unseal-key rekeying and full storage rotation are implemented; approved disaster recovery and independent review remain required.
 
 ## Claim language
 
-Supported: “Rust cryptographic API with enforced CNSA 2.0 algorithm parameter sets, AES-256-GCM key storage, and immutable versioned profiles.”
+Supported: “Rust cryptographic API with ML-KEM-1024/ML-DSA-87 parameter sets, immutable versioned profiles, and a hierarchical key store using ChaCha20-Poly1305 by default or explicitly configured AES-256-GCM.”
 
 Unsupported on current evidence: “CNSA 2.0 compliant/certified,” “FIPS 140 validated,” “NSA approved,” “NIAP evaluated,” “CSfC approved,” “HSM equivalent,” or “quantum-resistant end-to-end transport.”
 
@@ -85,4 +75,31 @@ The profile model additionally pins HKDF-SHA-384 or HKDF-SHA-512 with ML-KEM-102
 
 ## Explicit unseal lifecycle
 
-The server now starts sealed and requires a separately authenticated local operator to supply the wrapping key before data APIs open. The production template excludes the wrapping-key file. Controlled reseal/graceful shutdown drains operations and wipes managed resident key memory; it cannot guarantee crash-time erasure or remove every compiler/transport copy. This improves operational custody but does not supply threshold control, a validated module, hardware isolation, or system/product qualification. Offline migration configurations still need explicit wrapping_key_file fields for the converter; the running server ignores that legacy field and never uses it to auto-unseal. See sealing.md.
+The server starts sealed and requires a separately authenticated local operator to submit a Shamir quorum. Shares reconstruct an unseal key that opens a random root key, which opens the storage keyring. The unseal and root keys are temporary; only storage keys remain resident while unsealed. Controlled reseal/graceful shutdown drains operations and clears the managed keyring. These controls do not guarantee crash-time erasure, a validated module, hardware isolation or system/product qualification. The running server rejects the historical `wrapping_key_file` field. See [sealing.md](sealing.md) for custody and configuration details.
+
+## Identity boundary
+
+Production authentication now uses algorithm-allowlisted ML-DSA-87, RS256, ES256 and ES384 access JWT verification with
+separate human/workload audiences, immutable subject policy, operator MFA and
+local revocation. Classical algorithms require explicit opt-in and can be disabled
+with one policy flag. ML-DSA identity also requires a compatible issuer; neither
+this integration nor selecting AES storage establishes end-to-end PQC or CNSA system
+qualification. See [identity.md](identity.md) for the exact supported claims and
+remaining deployment/IdP interoperability requirements.
+
+### Interrupted legacy conversion
+
+The optional offline converter reserves a new guarded ownership anchor before
+creating its destination database. An existing destination database, anchor or
+guard is refused, including an empty file. Ordinary startup still refuses
+unguarded state; conversion does not grant a legacy-admission exception.
+
+If conversion fails after initialization, it preserves the partial destination
+and admission evidence for inspection. A durable in-progress admission intent is
+installed before importing records and removed only after successful readback;
+a failure or interruption after that point refuses normal startup. A partial result is not a completed
+conversion and must not be served. Preserve it, investigate the reported failure,
+and choose another explicitly fresh destination for a new attempt. Never delete
+guards, intents or existing data to make a retry pass. The source database is
+not rewritten. This optional legacy converter does not migrate intermediate
+development formats or activate transformed machine-trust artifacts.

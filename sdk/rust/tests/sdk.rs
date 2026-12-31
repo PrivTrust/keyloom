@@ -131,9 +131,16 @@ fn live() {
         return;
     };
     let cfg = load(&path);
-    let c = Client::new(
+    let c = Client::with_token_provider(
         "http://localhost",
-        st(&cfg, "token").into(),
+        {
+            let path = st(&cfg, "token_file").to_string();
+            move || {
+                std::fs::read_to_string(&path)
+                    .map(|s| s.trim().to_string())
+                    .map_err(|_| Error::Protocol)
+            }
+        },
         Options {
             unix_socket: Some(st(&cfg, "socket").into()),
             ..Options::default()
@@ -244,4 +251,56 @@ fn live() {
             }
         }
     }
+}
+
+#[test]
+fn credential_provider_refreshes_and_rejects_invalid_values() {
+    use std::io::{BufRead, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        for expected in ["first-credential", "second-credential"] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut headers = String::new();
+            {
+                let mut reader = std::io::BufReader::new(&mut stream);
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                    headers.push_str(&line);
+                }
+            }
+            assert!(headers
+                .to_ascii_lowercase()
+                .contains(&format!("authorization: bearer {expected}")));
+            let body = r#"{"api_version":"v1","profiles":[]}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
+        }
+    });
+    let token = std::sync::Arc::new(std::sync::Mutex::new("first-credential".to_string()));
+    let state = token.clone();
+    let client = Client::with_token_provider(
+        &format!("http://{address}"),
+        move || Ok(state.lock().unwrap().clone()),
+        Options {
+            allow_insecure_http: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    client.profiles().unwrap();
+    *token.lock().unwrap() = "second-credential".into();
+    client.profiles().unwrap();
+    *token.lock().unwrap() = "invalid\ncredential".into();
+    assert!(matches!(client.profiles(), Err(Error::Protocol)));
+    server.join().unwrap();
 }

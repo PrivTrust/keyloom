@@ -76,7 +76,7 @@ Errors are JSON with `api_version` and a generic `error` code. No parser details
 
 The global body limit is 100000 bytes, including base64/JSON overhead; the profile additionally bounds decoded messages. Header parsing and connection limits must also be enforced at the trusted gateway. Requests time out after 15 seconds. Accepted blocking crypto work cannot be cancelled safely and retains a capacity permit until it finishes; a timed-out creation may have completed. There is no idempotency-key or reconciliation/list API in this initial release, so automated retries of mutating operations require care. Do not assume timeout means no operation occurred.
 
-There are separate bounded HTTP and worker capacities, a fixed runtime blocking-thread limit, and serialized key operations. Per-caller fixed-window limits reset on restart. Each tenant may hold at most 10000 keys. This is a conservative single-instance design; throughput must be measured before choosing capacity or horizontal scaling.
+There are separate bounded HTTP and worker capacities, a fixed runtime blocking-thread limit, and serialized key operations. Per-caller fixed-window limits reset on restart. Each tenant may hold at most 10000 keys. Standalone mode uses one instance. Optional [Raft mode](raft.md) elects one serving leader and replicates committed storage; benchmark throughput and observe its initial capacity limits before deployment.
 
 Completed authenticated responses use `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and a generated request ID. Gateways must not log tokens, bodies, signatures' sensitive message content, or KEM shared-secret responses. There are no health, debug, profiling, metrics, or public administration routes.
 
@@ -99,3 +99,90 @@ The optional profile `encryption_suite` selects typed `kdf` (`hkdf-sha384` or `h
 All customer routes are unavailable on startup/restart and return `503` / `error: sealed` after authentication, before body extraction. This also applies to public-key retrieval, verification, and profile discovery. Only an operator can unseal through the separate local control socket; those routes are intentionally not mounted on this API router or included in the customer OpenAPI. Queued operations recheck state, reseal drains private work, and controlled worker faults require restart. See sealing.md and operator-openapi.json. Customer SDKs must report the sealed condition; they must never receive or automatically submit the global storage wrapping key/operator credential.
 
 The error-code enum in `openapi.json` is checked against the shared SDK fixture. HTTP 408 retains `request_timeout`. Encryption descriptor fields used by the current protocol are mandatory and validated; additive informational descriptor fields do not change a pinned key’s algorithms or packet encoding.
+
+## Mutation audit and uncertain outcomes
+
+Key creation, rotation, public-key registration, disable and deletion commit their
+successful encrypted audit completion with the key/inventory change. Audit
+failure prevents that change from committing; reserved encryption uses remain
+consumed. The operation returns success only after this transaction succeeds.
+Rotation and replacement registration audit the new key ID and its `replaces`
+predecessor. API response schemas are unchanged.
+
+A timeout or unavailable response can leave a consensus commit outcome unknown.
+Keep the response's `x-request-id` when available and seek reconciliation against
+the verified active store before retrying creation or rotation. The audit label
+`request_failed` describes a request outcome and does not prove rollback. A signed
+envelope by itself is not proof of commitment. No client-supplied idempotency key
+or request-receipt lookup endpoint is provided yet; loss of the response may
+require operator assistance. See [audit.md](audit.md) for custody and limits.
+
+## Current cluster membership
+
+On the private operator socket, `GET /v1/system/cluster/membership` requires an
+authenticated human with the `status` role. Workload credentials cannot use this
+route. Run `pqc-control membership CONFIG` to print the response. A standalone
+service returns `{"api_version":"v1","membership":null}`.
+
+Cluster responses contain `cluster_id`, `local_node`, `applied_index`, the complete
+`configuration`, and `snapshot: "majority_synchronized_local"`. The read requires
+a majority barrier and verified pinned local state; unavailable quorum can prevent
+a response. `mode` is `fixed-rooted`, `fixed-unrooted` or `managed-rooted`. Rooted responses include
+the authenticated `authority` view and its `view_sha384`; unrooted responses use
+null. This endpoint does not change membership.
+
+Manifest 16 separates the immutable founding document from a durable current
+membership view. Manifest 35 implements typed admission, promotion, removal
+and replacement with explicit joint completions in independently rooted clusters. `online_actions` names the enabled actions and
+`online_changes_available` is true exactly when that list is nonempty. Ordinary
+SQL changes to authority are rejected. Missing membership state is not
+reconstructed on restart. Use fresh development cluster state; no migration or
+fallback is provided. See [member removal](member-removal.md) for current
+qualification and supported transition sizes.
+
+The format-2 authority view also binds the effective machine trust digest and
+the authorizing transition digest (null at genesis). Offline successor
+verification is separate from live authorization and never admits a node alone.
+
+Manifest 15 also includes the canonical rooted chain in signed storage inventory.
+This does not change the membership read response or enable online changes. See
+[durable chain storage](membership-chain-storage.md).
+
+The [atomic membership engine](membership-application.md) applies the committed
+configuration, protected completion audit and retained outcome in one transaction.
+
+The [pending membership approval API](membership-approvals.md) adds private
+start/approve/pending/cancel routes requiring an explicit human membership-admin
+role and custodian slot. Collections remain inert until the separate
+`POST /v1/system/cluster/membership/commit` attempt. Admission requires target
+possession; other operations forbid possession input. Promotion and replacement
+collect fresh managed-learner readiness on the server.
+HTTP 202 never confirms commitment. Use
+`POST /v1/system/cluster/membership/outcome` with the original operation ID and
+intent digest to obtain a majority-synchronized protected receipt. Absence does
+not prove rollback. See [submission and uncertainty](membership-submission.md).
+The customer API and immutable profiles are unchanged.
+
+## Replicated reads
+
+In Raft mode, `GET /v1/profiles`, `GET /v1/keys/{id}` and
+`GET /v1/auth/whoami` can execute on member replicas. Before authentication,
+the node commits a majority barrier, applies committed state locally and
+synchronizes identity policy/revocations. A final majority barrier is required
+before returning the response. Customer key/profile reads still require an
+unsealed local keyring; identity inspection retains its sealed-state behavior.
+
+Read execution uses the local replica. Audit writes continue through the
+authenticated leader audit path and Raft; reads are not audit-free or available
+without a majority. These checks do not introduce a revocation grace period. Request-rate
+windows remain per node; this does not introduce a cluster-wide rate limiter.
+A read overlapping a state change can reflect its earlier committed point;
+a subsequent read synchronizes rather than relying on an indefinitely stale
+cache. Replication continues independently of customer requests.
+
+Other supported customer routes execute on the leader. A ready follower
+forwards mutations and cryptographic requests over authenticated peer transport,
+without automatically retrying a write. The private `ready` probe now includes
+forwarding-capable voters; `leader-ready` remains specific to the active node.
+See [customer forwarding](customer-forwarding.md) for bounds, authentication,
+local operator behavior and uncertain outcomes.

@@ -1944,13 +1944,64 @@
         },
         "x-max-body-bytes": 100000
       }
+    },
+    "/v1/auth/whoami": {
+      "get": {
+        "operationId": "getWorkloadIdentity",
+        "description": "Authenticated workload identity and nonsecret credential fingerprint. Available while sealed; does not access private keys.",
+        "responses": {
+          "200": {
+            "description": "Current workload credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "api_version",
+                    "identity",
+                    "kind",
+                    "credential_id",
+                    "expires_at"
+                  ],
+                  "properties": {
+                    "api_version": {
+                      "const": "v1"
+                    },
+                    "identity": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "const": "workload"
+                    },
+                    "credential_id": {
+                      "type": "string"
+                    },
+                    "expires_at": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, expired or locally revoked workload credential."
+          }
+        }
+      }
     }
   },
   "components": {
     "securitySchemes": {
       "bearerAuth": {
         "type": "http",
-        "scheme": "bearer"
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Production access JWT (ML-DSA-87 or explicitly enabled RS256/ES256/ES384; 16384-byte credential limit) for the explicitly configured issuer, audience and subject. Human operator tokens are not accepted. Static tokens are development-only."
       }
     },
     "schemas": {

@@ -80,16 +80,18 @@ func ServiceErrorCodes() []string { return append([]string(nil), serviceErrorCod
 func (c *Client) Close()          { c.http.CloseIdleConnections() }
 
 type Options struct {
+	TokenProvider       func(context.Context) (string, error)
 	UnixSocket          string
 	Timeout             time.Duration
 	AllowInsecureHTTP   bool
 	AllowMessageSigning bool
 }
 type Client struct {
-	base    string
-	token   string
-	http    *http.Client
-	message bool
+	tokenProvider func(context.Context) (string, error)
+	base          string
+	token         string
+	http          *http.Client
+	message       bool
 }
 
 func (c *Client) String() string   { return "keyloom.Client" }
@@ -98,8 +100,11 @@ func (c *Client) GoString() string { return c.String() }
 var keyPattern = regexp.MustCompile(`^[a-fA-F0-9]{32}$`)
 
 func NewClient(baseURL, token string, options Options) (*Client, error) {
+	if options.TokenProvider != nil {
+		token = "credential-provider"
+	}
 	u, err := url.Parse(baseURL)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && (options.AllowInsecureHTTP || options.UnixSocket != ""))) || len(token) == 0 || len(token) > 4096 {
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && (options.AllowInsecureHTTP || options.UnixSocket != ""))) || len(token) == 0 || len(token) > 16384 {
 		return nil, ErrProtocol
 	}
 	for _, b := range []byte(token) {
@@ -125,7 +130,7 @@ func NewClient(baseURL, token string, options Options) (*Client, error) {
 	if timeout < 0 {
 		return nil, ErrProtocol
 	}
-	return &Client{strings.TrimRight(u.String(), "/"), token, &http.Client{Transport: transport, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, options.AllowMessageSigning}, nil
+	return &Client{options.TokenProvider, strings.TrimRight(u.String(), "/"), token, &http.Client{Transport: transport, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, options.AllowMessageSigning}, nil
 }
 func (c *Client) request(ctx context.Context, method, path string, body Object) (Object, error) {
 	var data []byte
@@ -140,7 +145,25 @@ func (c *Client) request(ctx context.Context, method, path string, body Object) 
 	if err != nil {
 		return nil, ErrProtocol
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	token := c.token
+	if c.tokenProvider != nil {
+		token, err = c.tokenProvider(ctx)
+		if err != nil {
+			return nil, ErrProtocol
+		}
+	}
+	if len(token) == 0 || len(token) > 16384 {
+		return nil, ErrProtocol
+	}
+	for _, b := range []byte(token) {
+		if b < 33 || b > 126 {
+			return nil, ErrProtocol
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, transportError(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	res, err := c.http.Do(req)

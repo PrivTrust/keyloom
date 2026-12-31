@@ -12,6 +12,26 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 public class ClientTest {
+  @Test
+  void rotatingCredentialProvider() throws Exception {
+    var token = new java.util.concurrent.atomic.AtomicReference<String>("first-credential");
+    var seen = new java.util.concurrent.CopyOnWriteArrayList<String>();
+    var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext("/", exchange -> {
+      seen.add(exchange.getRequestHeaders().getFirst("Authorization"));
+      byte[] body = "{\"api_version\":\"v1\",\"profiles\":[]}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+      exchange.sendResponseHeaders(200, body.length);
+      exchange.getResponseBody().write(body); exchange.close();
+    });
+    server.start();
+    try {
+      Client client = Client.withTokenProvider("http://127.0.0.1:" + server.getAddress().getPort(), token::get, new Client.Options(null,Duration.ofSeconds(5),true,false));
+      client.profiles(); token.set("second-credential"); client.profiles();
+      token.set("invalid\ncredential"); assertThrows(RuntimeException.class, client::profiles);
+      assertEquals(List.of("Bearer first-credential","Bearer second-credential"),seen);
+    } finally {server.stop(0);}
+  }
+
   static JsonObject load(Path p) throws Exception {
     return JsonParser.parseString(Files.readString(p)).getAsJsonObject();
   }
@@ -148,9 +168,9 @@ public class ClientTest {
     Assumptions.assumeTrue(System.getenv("KEYLOOM_TEST_CONFIG") != null);
     JsonObject cfg = load(Path.of(System.getenv("KEYLOOM_TEST_CONFIG")));
     Client c =
-        new Client(
+        Client.withTokenProvider(
             "http://localhost",
-            s(cfg, "token"),
+            () -> {try {return Files.readString(Path.of(s(cfg,"token_file"))).trim();} catch(Exception error) {throw new Client.ProtocolException();}},
             new Client.Options(s(cfg, "socket"), Duration.ofSeconds(30), false, false));
     byte[] doc = Client.decode64(s(cfg, "document"), -1);
     Path output = Path.of(s(cfg, "output"));

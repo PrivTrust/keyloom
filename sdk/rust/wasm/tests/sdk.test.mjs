@@ -250,3 +250,15 @@ test("Fetch redirects, timeouts and bounded response handling", async () => {
     await new Promise((r) => server.close(r));
   }
 });
+
+test("Fetch credential provider refreshes locally and rejects invalid values", async () => {
+  let token = "first-credential"; const seen = [];
+  const server = createServer((req, res) => {seen.push(req.headers.authorization); res.end(JSON.stringify({api_version:"v1",profiles:[]}));});
+  await new Promise(r => server.listen(0,"127.0.0.1",r));
+  const client = new BrowserClient("http://127.0.0.1:" + server.address().port, {token:()=>token,allowInsecureHttp:true});
+  try {
+    await client.profiles(); token="second-credential"; await client.profiles();
+    token="invalid\ncredential"; await assert.rejects(client.profiles(), ProtocolError);
+    assert.deepEqual(seen,["Bearer first-credential","Bearer second-credential"]);
+  } finally {await new Promise(r=>server.close(r));}
+});

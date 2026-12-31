@@ -80,3 +80,11 @@ All binary WASM inputs must be `Uint8Array`; Node `Buffer` also satisfies this t
 The library dependency permits compatible wasm-bindgen updates. This repository’s lockfile and CLI guard pin its reproducible build to 0.2.130; downstream WASM applications must match their CLI to their own resolved lockfile.
 
 For responsive large-document processing, initialize the module and browser client in a Web Worker. See [concurrency and async integration](../../async.md) for ownership, backpressure and cancellation limits.
+
+The shared [live interoperability matrix](../../tests/run_live.py) also includes
+WASM as a sixth participant. It loads the generated module under Node and uses
+the public Fetch adapter through an inspected loopback HTTP bridge to the real
+service. It produces and consumes both signature digest choices and all four
+AES/ChaCha encryption profiles, exercises customer API operations, and checks
+sealed-state errors. This complements the Chromium tests; it does not qualify
+a production browser TLS/CORS gateway.

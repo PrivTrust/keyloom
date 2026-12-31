@@ -1,0 +1,122 @@
+{
+  "providers": [
+    {
+      "id": "people",
+      "kind": "human",
+      "issuer": "https://id.example.com/realms/operators",
+      "audience": "keyloom-operator",
+      "jwks_file": "/config/identity/people-jwks.json",
+      "max_token_lifetime_seconds": 900,
+      "allowed_algorithms": [
+        "RS256"
+      ],
+      "require_access_token_profile": false,
+      "required_scopes": []
+    },
+    {
+      "id": "cluster",
+      "kind": "workload",
+      "issuer": "https://kubernetes.example.com",
+      "audience": "keyloom-workload",
+      "jwks_file": "/config/identity/workload-jwks.json",
+      "max_token_lifetime_seconds": 3600,
+      "allowed_algorithms": [
+        "RS256"
+      ],
+      "require_access_token_profile": false,
+      "required_scopes": []
+    }
+  ],
+  "operators": [
+    {
+      "id": "custodian-1",
+      "provider": "people",
+      "subject": "REPLACE-WITH-IMMUTABLE-SUBJECT-1",
+      "share_index": 1,
+      "roles": [
+        "status",
+        "unseal",
+        "seal",
+        "rekey",
+        "rotate-storage",
+        "identity-admin",
+        "cluster-unseal",
+        "cluster-seal",
+        "backup"
+      ]
+    },
+    {
+      "id": "custodian-2",
+      "provider": "people",
+      "subject": "REPLACE-WITH-IMMUTABLE-SUBJECT-2",
+      "share_index": 2,
+      "roles": [
+        "status",
+        "unseal",
+        "seal",
+        "rekey",
+        "rotate-storage",
+        "cluster-unseal",
+        "cluster-seal",
+        "backup"
+      ]
+    },
+    {
+      "id": "custodian-3",
+      "provider": "people",
+      "subject": "REPLACE-WITH-IMMUTABLE-SUBJECT-3",
+      "share_index": 3,
+      "roles": [
+        "status",
+        "unseal",
+        "seal",
+        "rekey",
+        "rotate-storage",
+        "cluster-unseal",
+        "cluster-seal",
+        "backup"
+      ]
+    },
+    {
+      "id": "custodian-4",
+      "provider": "people",
+      "subject": "REPLACE-WITH-IMMUTABLE-SUBJECT-4",
+      "share_index": 4,
+      "roles": [
+        "status",
+        "unseal",
+        "seal",
+        "rekey",
+        "rotate-storage",
+        "cluster-unseal",
+        "cluster-seal",
+        "backup"
+      ]
+    },
+    {
+      "id": "custodian-5",
+      "provider": "people",
+      "subject": "REPLACE-WITH-IMMUTABLE-SUBJECT-5",
+      "share_index": 5,
+      "roles": [
+        "status",
+        "unseal",
+        "seal",
+        "rekey",
+        "rotate-storage",
+        "identity-admin",
+        "cluster-unseal",
+        "cluster-seal",
+        "backup"
+      ]
+    }
+  ],
+  "workloads": [
+    {
+      "id": "example-app",
+      "provider": "cluster",
+      "subject": "system:serviceaccount:applications:keyloom-client"
+    }
+  ],
+  "allow_classical_algorithms": true
+}

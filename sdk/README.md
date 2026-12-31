@@ -76,17 +76,53 @@ cargo test --manifest-path sdk/rust/Cargo.toml --locked
 mvn -B -f sdk/java/pom.xml test
 ```
 
-A disposable Linux development image supplies all five runtimes and a real service:
+A disposable Linux development image supplies all six SDK runtimes (including WebAssembly) and a real service:
 
 ```sh
 docker build -f sdk/tests/Dockerfile -t keyloom-sdk-tests:local .
 docker run --rm --network none keyloom-sdk-tests:local
 ```
 
-This image contains development tools; it is **not** the production service image. Its live test starts a temporary sealed service in explicit development mode, unseals with fixture-only operator material, and inspects customer requests through a local Unix proxy. Every language produces both digest choices and both encryption choices; every language verifies/decrypts every producer's output. No real credentials or customer data are used. The fixture and processes are removed afterward. On a machine with all five runtimes installed, build the root service and TypeScript package first, then run `python3 sdk/tests/run_live.py`.
+This image contains development tools; it is **not** the production service image. Its live test starts a temporary sealed service in explicit development mode, unseals with fixture-only operator material, and inspects customer requests through inspecting Unix and loopback HTTP proxies. Every runtime produces both digest choices and all four AES/ChaCha encryption choices; every runtime verifies/decrypts every producer's output. The WASM participant executes the generated Rust module and public Fetch adapter under Node. No real credentials or customer data are used. The fixture and processes are removed afterward. On a machine with all runtimes installed, build the root service, TypeScript package and [WASM module](rust/wasm/README.md) first, then run `python3 sdk/tests/run_live.py`.
+
+The live runner defaults to ChaCha20-Poly1305 service storage. Set `KEYLOOM_STORAGE_CIPHER=aes-256-gcm` to exercise the same matrix with explicitly configured AES storage; CI runs both choices. Between production and verification phases the matrix rotates storage, performs verified rekeying, rejects the old quorum and unseals with the replacement quorum. This setting governs service storage, independently of the customer encryption profiles exercised in every run.
+
+The fixture also starts an independent local TLS audit receiver by default, in
+both standalone and Raft modes. It generates separate receiver machine credentials,
+keeps the normal 8 MiB pending cap and 64-event/512 KiB source retention bounds,
+and waits for the inspected workload's queue to be acknowledged and pruned before
+reporting success. No receiver decryption key is loaded. Build all root binaries,
+including `pqc-audit-receiver`, before a native run. Use `KEYLOOM_AUDIT_RECEIVER`
+only to select an explicitly built receiver executable.
+
+`KEYLOOM_AUDIT_DELIVERY=0` disables this fixture component for deliberate
+queue-exhaustion tests; it is not the normal passing matrix. Without delivery the
+complete matrix can fill the bounded source queue and correctly receive HTTP 503.
+Final functional drain allows up to 15 minutes, reports progress every 30 seconds
+and fails after 60 seconds with no receipt progress. This wait is not a throughput
+or recovery-time service objective. Per-request deadlines and queue limits are
+unchanged. Final process-shutdown audit events occur after the workload drain and
+are outside its all-events-acknowledged observation.
 
 The shared [fixtures](fixtures/) are public deterministic test material. SDK tests match the Rust service's frozen digest vectors, independent HKDF vectors and independently generated local AES and ChaCha20-Poly1305 vectors; they reject altered ciphertext, salt, nonce, context/AAD and profile metadata. See [protocol.md](protocol.md) and [validation.md](validation.md) for scope and remaining gates.
 
 ## Concurrency and async applications
 
 See [concurrency and async integration](async.md) for execution models, bounded worker patterns, cancellation semantics and event-loop-safe usage in all five languages and WebAssembly.
+
+## Renewable workload credentials
+
+All six SDKs support per-request credential providers, allowing an existing
+client to read a renewed Kubernetes token or local credential cache. Python,
+TypeScript and WASM accept a callable/getter as `token`; Go accepts
+`Options.TokenProvider`, Rust provides `Client::with_token_provider`, and Java
+provides `Client.withTokenProvider`. Getters are bounded local operations;
+external workload tooling performs token acquisition and renewal. Errors fail
+closed without reusing a prior token. Do not supply human operator credentials
+to customer SDKs. See the [identity guide](../docs/identity.md) for provider claims,
+revocation, key refresh and outage behavior.
+
+JWT credentials support up to 16384 printable ASCII bytes, including ML-DSA-87
+signatures. Set ingress header budgets to fit the complete Authorization header.
+See [identity policy](../docs/identity.md) for algorithm allowlists, classical
+retirement, access-token claim checks, and the current FAPI limitations.

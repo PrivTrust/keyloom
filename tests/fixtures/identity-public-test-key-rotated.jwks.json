@@ -1,0 +1,12 @@
+{
+  "keys": [
+    {
+      "kid": "fixture-rotated",
+      "kty": "RSA",
+      "alg": "RS256",
+      "use": "sig",
+      "n": "0cpEAmbiokCERP4YZDijTbxaDrLeaefLFLWxe68Ji-DxFvwdjLjUuqJ2Z8OolpPI2Iu1WK6L1C_ecE6bnfDH0sVYyzAMHWm7ith6AH2u_HvY1L1XKuRuGsviI6nfieRQCoINRuU2WGKjQ9_nkRnhMFvNRvTtdUgUX8Pu49BWfEy7Uw4snUHIOVedBc8Ybsh6FI7MkyaMQlylMLP0aAlWBHsIFj-WQtDnx5dJjDUNmh0cVEDt-5AJ5-uB1bzSz9lU9rwQIJmknUGGrfcEH-D8wsZE6P4-excTPOrtrA6ndB-JLYw04E5eLnLbQdkF-nemYgZlWNwYwPuH5VRMTLLAbw",
+      "e": "AQAB"
+    }
+  ]
+}

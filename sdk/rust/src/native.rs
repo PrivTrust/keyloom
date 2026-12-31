@@ -77,6 +77,7 @@ impl Default for Options {
 pub struct Client {
     base: String,
     token: Zeroizing<String>,
+    token_provider: Option<std::sync::Arc<dyn Fn() -> Result<String> + Send + Sync>>,
     http: HttpClient,
     message: bool,
 }
@@ -86,6 +87,15 @@ impl std::fmt::Debug for Client {
     }
 }
 impl Client {
+    pub fn with_token_provider(
+        base: &str,
+        provider: impl Fn() -> Result<String> + Send + Sync + 'static,
+        options: Options,
+    ) -> Result<Self> {
+        let mut client = Self::new(base, "credential-provider".into(), options)?;
+        client.token_provider = Some(std::sync::Arc::new(provider));
+        Ok(client)
+    }
     pub fn new(base: &str, token: String, options: Options) -> Result<Self> {
         let mut u = Url::parse(base).map_err(|_| Error::Protocol)?;
         need(
@@ -100,7 +110,7 @@ impl Client {
         )?;
         need(
             !token.is_empty()
-                && token.len() <= 4096
+                && token.len() <= 16384
                 && token.bytes().all(|b| (33..=126).contains(&b))
                 && !options.timeout.is_zero(),
         )?;
@@ -122,15 +132,25 @@ impl Client {
         Ok(Self {
             base: u.as_str().trim_end_matches('/').to_owned(),
             token: Zeroizing::new(token),
+            token_provider: None,
             http: builder.build().map_err(|_| Error::Protocol)?,
             message: options.allow_message_signing,
         })
     }
     fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
+        let token = Zeroizing::new(match &self.token_provider {
+            Some(provider) => provider().map_err(|_| Error::Protocol)?,
+            None => self.token.to_string(),
+        });
+        need(
+            !token.is_empty()
+                && token.len() <= 16384
+                && token.bytes().all(|b| (33..=126).contains(&b)),
+        )?;
         let mut r = self
             .http
             .request(method, format!("{}/v1{}", self.base, path))
-            .bearer_auth(&*self.token)
+            .bearer_auth(&*token)
             .header("Accept", "application/json");
         if let Some(b) = body {
             need(serde_json::to_vec(&b).map_err(|_| Error::Protocol)?.len() <= 100000)?;

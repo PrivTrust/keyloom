@@ -11,6 +11,9 @@ struct Config {
     database: PathBuf,
     wrapping_key_file: PathBuf,
     registry: Registry,
+    integrity: Option<pqc_service::integrity::Config>,
+    #[serde(default)]
+    storage_cipher: pqc_service::envelope::StorageCipher,
 }
 fn read_key(path: &Path) -> Result<Zeroizing<[u8; 32]>, &'static str> {
     let m = std::fs::symlink_metadata(path).map_err(|_| "wrapping key unavailable")?;
@@ -43,6 +46,9 @@ fn run() -> Result<usize, &'static str> {
         &std::fs::read(&args[2]).map_err(|_| "destination configuration unavailable")?,
     )
     .map_err(|_| "invalid destination configuration")?;
+    if destination.storage_cipher != pqc_service::envelope::StorageCipher::default() {
+        return Err("historical converter supports only the default destination storage cipher");
+    }
     let old = read_key(&source.wrapping_key_file)?;
     let new = read_key(&destination.wrapping_key_file)?;
     migration::migrate(
@@ -51,6 +57,12 @@ fn run() -> Result<usize, &'static str> {
         &old,
         new,
         &destination.registry,
+        std::sync::Arc::new(pqc_service::integrity::Identity::load(
+            destination
+                .integrity
+                .as_ref()
+                .ok_or("destination machine identity required")?,
+        )?),
     )
 }
 fn main() {

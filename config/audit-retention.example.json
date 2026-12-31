@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "max_prune_records": 64,
+  "streams": [
+    {"stream": "local", "node": 1, "first_sequence": 1},
+    {"stream": "standalone", "node": 1, "first_sequence": 1}
+  ]
+}

@@ -1,6 +1,10 @@
 {
   "socket": "/run/pqc/api.sock",
   "database": "/data/keys.sqlite",
+  "storage_cipher": "chacha20-poly1305",
+  "audit_delivery_file": null,
+  "local_audit_file": null,
+  "authorization_recovery": false,
   "max_inflight": 32,
   "registry": {
     "profiles": [
@@ -356,7 +360,6 @@
     {
       "id": "example-app",
       "tenant": "example-tenant",
-      "token_file": "/secrets/client-token",
       "operations": [
         "profiles",
         "create",
@@ -390,5 +393,18 @@
     }
   ],
   "operator_socket": "/run/pqc-admin/operator.sock",
-  "operator_token_file": "/secrets/operator-token"
+  "manual_unseal": {
+    "mode": "shamir",
+    "threshold": 3,
+    "shares": 5,
+    "session_timeout_seconds": 600
+  },
+  "identity_file": "/config/identity/policy.json",
+  "integrity": {
+    "scope": "REPLACE-WITH-UNIQUE-DEPLOYMENT-SCOPE",
+    "node_id": 1,
+    "secret_key_file": "/config/integrity/machine-private.json",
+    "trusted_keys_file": "/config/integrity/machine-trust.json",
+    "audit_recipient_file": "/config/integrity/audit-recipient-public.json"
+  }
 }

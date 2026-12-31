@@ -28,10 +28,10 @@ aead = ChaCha20Poly1305 if is_chacha else AESGCM
 cases = []
 for i, kdf in enumerate(("hkdf-sha384", "hkdf-sha512")):
     p = dict(
-        id="finance-vault",
+        id="finance-records",
         revision=i + 1,
         algorithm="ml-kem-1024",
-        context="customer.vault.☃.v1",
+        context="customer.records.☃.v1",
         operations=["encapsulate", "decapsulate"],
         max_message_bytes=0,
         shared_secret_policy="return-to-authorized-caller",

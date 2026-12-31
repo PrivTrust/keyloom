@@ -149,7 +149,7 @@ test(
   async () => {
     const cfg = JSON.parse(readFileSync(process.env.KEYLOOM_TEST_CONFIG));
     const c = new Client("http://localhost", {
-      token: cfg.token,
+      token: () => readFileSync(cfg.token_file, "utf8").trim(),
       unixSocket: cfg.socket,
     });
     const doc = decode64(cfg.document);
@@ -186,7 +186,7 @@ test(
         (e) => e instanceof APIError && e.status === 403,
       );
       const raw = new Client("http://localhost", {
-        token: cfg.token,
+        token: () => readFileSync(cfg.token_file, "utf8").trim(),
         unixSocket: cfg.socket,
         allowMessageSigning: true,
       });
@@ -236,3 +236,20 @@ test(
     }
   },
 );
+
+test("credential provider rotates without rebuilding the client and rejects invalid values", async () => {
+  let token = "first-credential";
+  const seen = [];
+  const server = createServer((req, res) => {
+    seen.push(req.headers.authorization);
+    res.end(JSON.stringify({ api_version: "v1", profiles: [] }));
+  });
+  await new Promise(r => server.listen(0, "127.0.0.1", r));
+  const client = new Client("http://127.0.0.1:" + server.address().port, { token: () => token, allowInsecureHttp: true });
+  try {
+    await client.profiles(); token = "second-credential"; await client.profiles();
+    token = "invalid\ncredential";
+    assert.throws(() => client.profiles(), ProtocolError);
+    assert.deepEqual(seen, ["Bearer first-credential", "Bearer second-credential"]);
+  } finally {client.close(); await new Promise(r => server.close(r));}
+});

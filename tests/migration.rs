@@ -1,4 +1,5 @@
 #![cfg(feature = "legacy-migration")]
+mod common;
 use chacha20poly1305::{
     aead::{Aead, KeyInit, Payload},
     XChaCha20Poly1305, XNonce,
@@ -79,11 +80,26 @@ fn offline_conversion_preserves_source_identity_profiles_audit_and_disabled_stat
     let secret = source(&old);
     let original = std::fs::read(&old).unwrap();
     assert_eq!(
-        migration::migrate(&old, &new, &[7; 32], Zeroizing::new([8; 32]), &registry()).unwrap(),
+        migration::migrate(
+            &old,
+            &new,
+            &[7; 32],
+            Zeroizing::new([8; 32]),
+            &registry(),
+            common::identity(&new)
+        )
+        .unwrap(),
         1
     );
     assert_eq!(std::fs::read(&old).unwrap(), original);
-    let store = Store::open(&new, Zeroizing::new([8; 32]), &registry()).unwrap();
+    assert!(!new.with_extension("admission.pending").exists());
+    let store = Store::open(
+        &new,
+        Zeroizing::new([8; 32]),
+        &registry(),
+        common::identity(&new),
+    )
+    .unwrap();
     let r = store.load("tenant-a", &"a".repeat(32)).unwrap();
     assert_eq!(*r.secret, secret);
     assert!(r.disabled);
@@ -96,12 +112,28 @@ fn offline_conversion_preserves_source_identity_profiles_audit_and_disabled_stat
         })
         .unwrap();
     assert_eq!(nonce.len(), 12);
-    assert_eq!(encrypted.len(), secret.len() + 16);
+    // The protected payload includes encrypted metadata as well as the secret.
+    assert!(encrypted.len() > secret.len() + 16);
     assert!(!encrypted.windows(64).any(|b| b == &secret[..64]));
     let count: i64 = db
         .query_row("SELECT count(*) FROM audit", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(count, 2);
+    assert_eq!(count, 4);
+    let events = common::audit_events(&new);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["operation"] == "key_insert")
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["operation"] == "key_disable")
+            .count(),
+        1
+    );
 }
 #[test]
 fn conversion_rejects_reused_keys_wrong_keys_and_existing_destination_without_source_changes() {
@@ -110,18 +142,98 @@ fn conversion_rejects_reused_keys_wrong_keys_and_existing_destination_without_so
     let new = dir.path().join("new.sqlite");
     source(&old);
     let original = std::fs::read(&old).unwrap();
-    assert!(
-        migration::migrate(&old, &new, &[7; 32], Zeroizing::new([7; 32]), &registry()).is_err()
-    );
+    assert!(migration::migrate(
+        &old,
+        &new,
+        &[7; 32],
+        Zeroizing::new([7; 32]),
+        &registry(),
+        common::identity(&new)
+    )
+    .is_err());
     assert!(!new.exists());
-    assert!(
-        migration::migrate(&old, &new, &[9; 32], Zeroizing::new([8; 32]), &registry()).is_err()
+    assert!(migration::migrate(
+        &old,
+        &new,
+        &[9; 32],
+        Zeroizing::new([8; 32]),
+        &registry(),
+        common::identity(&new)
+    )
+    .is_err());
+    // Authentication failure preserves the guarded partial destination.
+    assert!(new.exists());
+    assert!(new.with_extension("admission.pending").exists());
+    assert!(Store::sealed(&new, &registry(), common::identity(&new)).is_err());
+    let partial = std::fs::read(&new).unwrap();
+    let anchor = std::fs::read(new.with_extension("sqlite.lock")).unwrap();
+    let guard = std::fs::read(new.with_extension("admission.json")).unwrap();
+    assert!(migration::migrate(
+        &old,
+        &new,
+        &[7; 32],
+        Zeroizing::new([8; 32]),
+        &registry(),
+        common::identity(&new)
+    )
+    .is_err());
+    assert_eq!(std::fs::read(&new).unwrap(), partial);
+    assert_eq!(
+        std::fs::read(new.with_extension("sqlite.lock")).unwrap(),
+        anchor
     );
-    assert!(!new.exists());
+    assert_eq!(
+        std::fs::read(new.with_extension("admission.json")).unwrap(),
+        guard
+    );
+    let new = dir.path().join("occupied.sqlite");
     std::fs::write(&new, b"must not overwrite").unwrap();
-    assert!(
-        migration::migrate(&old, &new, &[7; 32], Zeroizing::new([8; 32]), &registry()).is_err()
-    );
+    assert!(migration::migrate(
+        &old,
+        &new,
+        &[7; 32],
+        Zeroizing::new([8; 32]),
+        &registry(),
+        common::identity(&new)
+    )
+    .is_err());
     assert_eq!(std::fs::read(&new).unwrap(), b"must not overwrite");
     assert_eq!(std::fs::read(&old).unwrap(), original);
+}
+
+#[test]
+fn conversion_preserves_existing_destination_anchors_guards_and_empty_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("old.sqlite");
+    source(&old);
+    let source_bytes = std::fs::read(&old).unwrap();
+    for (name, extension) in [
+        ("anchor", "sqlite.lock"),
+        ("guard", "admission.json"),
+        ("intent", "admission.pending"),
+        ("database", "sqlite"),
+    ] {
+        let destination = dir.path().join(format!("{name}.sqlite"));
+        let marker = destination.with_extension(extension);
+        let marker_bytes: &[u8] = if name == "database" {
+            b""
+        } else {
+            b"preserve evidence"
+        };
+        std::fs::write(&marker, marker_bytes).unwrap();
+        assert!(migration::migrate(
+            &old,
+            &destination,
+            &[7; 32],
+            Zeroizing::new([8; 32]),
+            &registry(),
+            common::identity(&destination)
+        )
+        .is_err());
+        assert_eq!(std::fs::read(&marker).unwrap(), marker_bytes);
+        if name != "database" {
+            assert!(!destination.exists());
+        }
+        assert_eq!(std::fs::read(&old).unwrap(), source_bytes);
+    }
 }

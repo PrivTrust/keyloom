@@ -21,14 +21,15 @@ services:
       nofile: {soft: 1024, hard: 1024}
     volumes:
       - ../local/config.json:/config/service.json:ro
-      - ../local/secrets/client-token:/secrets/client-token:ro
-      - ../local/secrets/operator-token:/secrets/operator-token:ro
+      - ../local/identity:/config/identity:ro
+      - ../local/integrity:/config/integrity:ro
       - ../local/data:/data:rw
       - ../local/run:/run/pqc:rw
       - ../local/operator-run:/run/pqc-admin:rw
     # No TCP listeners, EXPOSE, published ports, health, debug, or admin ports.
     # A TLS gateway may access only /run/pqc; never mount /run/pqc-admin into it.
-    # The wrapping-key file is intentionally NOT mounted. Start sealed and unseal via operator socket.
+    # No custodian shares, issuer signing keys or bearer tokens are mounted.
+    # Provision local/identity/policy.json and public JWKS before production startup.
     stop_grace_period: 60s
     logging:
       driver: json-file

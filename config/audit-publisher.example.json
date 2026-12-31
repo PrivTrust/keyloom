@@ -1,0 +1,28 @@
+{
+  "receiver": {
+    "scope": "REPLACE_WITH_RECEIVER_SCOPE",
+    "trusted_keys_file": "/credentials/receiver-machine-trust.json"
+  },
+  "receiver_database_id": "REPLACE_WITH_VERIFIED_ARCHIVE_DATABASE_ID",
+  "transport": {
+    "address": "127.0.0.1:9444",
+    "server_name": "audit.internal.example",
+    "server_ca_file": "/credentials/receiver-ca.pem",
+    "server_sha384": [
+      "REPLACE_WITH_RECEIVER_CERTIFICATE_SHA384"
+    ],
+    "certificate_file": "/credentials/source-client-chain.pem",
+    "private_key_file": "/credentials/source-client-key.pem",
+    "timeout_ms": 5000
+  },
+  "poll_ms": 1000,
+  "retry_min_ms": 1000,
+  "retry_max_ms": 30000,
+  "batch_size": 16,
+  "outbox": {
+    "max_pending_events": 4096,
+    "max_pending_bytes": 8388608,
+    "retain_acknowledged_events": 64,
+    "retain_acknowledged_bytes": 524288
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "keys": [
+    {
+      "kid": "fixture",
+      "kty": "RSA",
+      "alg": "RS256",
+      "use": "sig",
+      "n": "sV0p4u6T1SY3kcvV6vMGLlDwKmL-FX5odO1kjnNrtJyUjs38zjmFBwqLSZn3bvzdTVSE3kE_pxL9C1APHh_azj7QF5jJH2UiNW4pyUSZ7ybl3SR_1P-c7WjTdyUSYTQ1AMjgcG7muZ2Sg212pBo6dsIAMgg49nGxw6n0XeJC-I_Z3xHXUvz2BOmIhsIolZac6sGT6Dc5uEq8ZnPRwtoJWe4mWhdb8Q3ae5afsJqvIZljbjIWliP7oJFRSp2jc7Yeb8uze78r5nrZGOrYgY3r1q1EOaZcLnqteMy45JC-3ik4KIGPdPyEokafpwd_IfVblxRc6FgZuKhSXyxXR6K9XQ",
+      "e": "AQAB"
+    }
+  ]
+}

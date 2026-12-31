@@ -1,3 +1,4 @@
+mod common;
 use aes_gcm::{
     aead::{Aead, KeyInit},
     Aes256Gcm, Nonce,
@@ -53,7 +54,13 @@ fn app(path: &std::path::Path, registry: Registry) -> axum::Router {
         requests_per_minute: 1000,
         window: Mutex::new((Instant::now(), 0)),
     };
-    let store = Store::open(path, Zeroizing::new([7; 32]), &registry).unwrap();
+    let store = Store::open(
+        path,
+        Zeroizing::new([7; 32]),
+        &registry,
+        common::identity(path),
+    )
+    .unwrap();
     router(Arc::new(App {
         registry,
         store,
@@ -61,6 +68,7 @@ fn app(path: &std::path::Path, registry: Registry) -> axum::Router {
         capacity: Arc::new(tokio::sync::Semaphore::new(32)),
         http_capacity: Arc::new(tokio::sync::Semaphore::new(32)),
         operation_lock: Default::default(),
+        identities: Default::default(),
     }))
 }
 async fn call(app: &axum::Router, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
@@ -200,10 +208,8 @@ async fn each_named_encryption_suite_drives_local_kdf_and_aes_without_document_t
         );
         assert_eq!(call(&app,"POST",&format!("/v1/keys/{id}/decapsulate"),json!({"ciphertext":enc["ciphertext"],"encryption_suite":{"kdf":"hkdf-sha384","cipher":"aes-256-gcm"}})).await.0,StatusCode::UNPROCESSABLE_ENTITY);
     }
-    let db = rusqlite::Connection::open(dir.path().join("keys.sqlite")).unwrap();
-    let mut q = db.prepare("SELECT event FROM audit").unwrap();
-    for event in q.query_map([], |r| r.get::<_, String>(0)).unwrap() {
-        assert!(!event
+    for event in common::audit_events(&dir.path().join("keys.sqlite")) {
+        assert!(!serde_json::to_string(&event)
             .unwrap()
             .contains(std::str::from_utf8(DOCUMENT).unwrap()));
     }
@@ -313,7 +319,7 @@ async fn encryption_suite_is_pinned_after_defaults_change_and_legacy_profiles_ga
         .as_mut()
         .unwrap()
         .kdf = EncryptionKdf::HkdfSha512;
-    assert!(Store::open(&path, Zeroizing::new([7; 32]), &r).is_err());
+    assert!(Store::open(&path, Zeroizing::new([7; 32]), &r, common::identity(&path)).is_err());
 }
 #[test]
 fn invalid_encryption_compositions_fail_closed() {
@@ -352,14 +358,14 @@ async fn arbitrary_encryption_name_uses_fields_and_request_override_is_rejected(
     let dir = tempfile::tempdir().unwrap();
     let mut r = registry();
     let mut profile = r.resolve("encryption-aes-sha512", None).unwrap().clone();
-    profile.id = "finance-vault".into();
+    profile.id = "finance-records".into();
     r.active.insert(profile.id.clone(), 1);
     r.profiles.push(profile);
     let app = app(&dir.path().join("keys.sqlite"), r);
-    let key = create(&app, "finance-vault").await;
+    let key = create(&app, "finance-records").await;
     assert_eq!(key["encryption_parameters"]["kdf"], "hkdf-sha512");
     assert_eq!(key["encryption_parameters"]["cipher"], "aes-256-gcm");
-    assert_eq!(call(&app,"POST","/v1/keys",json!({"profile_id":"finance-vault","encryption_suite":{"kdf":"hkdf-sha384","cipher":"aes-256-gcm"}})).await.0,StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(call(&app,"POST","/v1/keys",json!({"profile_id":"finance-records","encryption_suite":{"kdf":"hkdf-sha384","cipher":"aes-256-gcm"}})).await.0,StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[test]

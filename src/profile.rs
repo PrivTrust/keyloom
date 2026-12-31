@@ -265,6 +265,15 @@ impl EncryptionCipher {
     }
 }
 impl Profile {
+    /// Persistent definition fingerprint v1. Keep the typed serialization stable:
+    /// absent extension fields are omitted and operation sets are ordered. New
+    /// algorithms get new profile revisions without changing existing bytes.
+    pub(crate) fn definition_digest(&self) -> Result<String, &'static str> {
+        let encoded = serde_json::to_vec(&("keyloom:profile-definition:v1", self))
+            .map_err(|_| "invalid profile")?;
+        Ok(crate::identity::fingerprint(&encoded))
+    }
+
     pub fn description(&self) -> &str {
         self.description
             .as_deref()
@@ -410,5 +419,42 @@ impl Registry {
     pub fn resolve(&self, id: &str, revision: Option<u32>) -> Option<&Profile> {
         self.get(id, revision.or_else(|| self.active.get(id).copied())?)
             .filter(|p| self.security_policy.allows(&p.algorithm))
+    }
+}
+
+#[cfg(test)]
+mod definition_digest_tests {
+    use super::*;
+    #[test]
+    fn persistent_definition_encoding_has_a_stable_versioned_vector() {
+        let profile: Profile = serde_json::from_value(serde_json::json!({
+            "id":"digest-vector","revision":1,"algorithm":"ml-dsa-87",
+            "operations":["verify","sign"],"context":"digest-vector.v1",
+            "max_message_bytes":64,"shared_secret_policy":"none"
+        }))
+        .unwrap();
+        assert_eq!(profile.definition_digest().unwrap(),"e03f59f02f4a0341cbf53b0c1eb69ecc6e6d08b8952796a07679e43c88d6f032f36f4ea904ba5dd80d7e3f79bff42887");
+        let reordered:Profile=serde_json::from_str(r#"{"shared_secret_policy":"none","context":"digest-vector.v1","operations":["sign","verify"],"algorithm":"ml-dsa-87","revision":1,"id":"digest-vector","max_message_bytes":64,"description":null}"#).unwrap();
+        assert_eq!(
+            profile.definition_digest().unwrap(),
+            reordered.definition_digest().unwrap()
+        );
+        for change in ["revision", "context", "description", "limit", "operations"] {
+            let mut altered = profile.clone();
+            match change {
+                "revision" => altered.revision += 1,
+                "context" => altered.context.push('x'),
+                "description" => altered.description = Some("new description".into()),
+                "limit" => altered.max_message_bytes += 1,
+                "operations" => {
+                    altered.operations.remove("verify");
+                }
+                _ => unreachable!(),
+            }
+            assert_ne!(
+                profile.definition_digest().unwrap(),
+                altered.definition_digest().unwrap()
+            );
+        }
     }
 }
