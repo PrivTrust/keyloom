@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "configuration": {
+    "voters": [1, 2, 3],
+    "learners": [],
+    "voters_outgoing": [],
+    "learners_next": [],
+    "auto_leave": false
+  },
+  "retired_node_ids": [],
+  "action": {"operation": "admit-learner", "node_id": 4}
+}

@@ -97,7 +97,7 @@ export class BrowserClient {
       u.protocol === "https:" || (u.protocol === "http:" && allowInsecureHttp),
     );
     need(!u.username && !u.password && !u.search && !u.hash);
-    need(typeof token === "string" && /^[\x21-\x7e]{1,4096}$/.test(token));
+    need(typeof token === "function" || (typeof token === "string" && /^[\x21-\x7e]{1,16384}$/.test(token)));
     need(
       Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= 2147483647,
     );
@@ -107,6 +107,10 @@ export class BrowserClient {
     this.#message = allowMessageSigning;
   }
   async #request(method, path, body) {
+    let token;
+    try { token = typeof this.#token === "function" ? this.#token() : this.#token; }
+    catch { throw new ProtocolError(); }
+    need(typeof token === "string" && /^[\x21-\x7e]{1,16384}$/.test(token));
     const payload = body === undefined ? undefined : JSON.stringify(body);
     need(
       payload === undefined ||
@@ -118,7 +122,7 @@ export class BrowserClient {
       const response = await fetch(this.#base + "/v1" + path, {
         method,
         headers: {
-          Authorization: "Bearer " + this.#token,
+          Authorization: "Bearer " + token,
           "Content-Type": "application/json",
           Accept: "application/json",
         },

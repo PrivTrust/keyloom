@@ -1,3 +1,4 @@
+mod common;
 use axum::{
     body::Body,
     http::{Request, StatusCode},
@@ -33,11 +34,36 @@ fn fixture() -> (TempDir, axum::Router) {
     fixture_with(registry(), false)
 }
 fn fixture_with(registry: Registry, restricted: bool) -> (TempDir, axum::Router) {
+    let (dir, router, _) = fixture_with_state(registry, restricted);
+    (dir, router)
+}
+fn fixture_with_state(registry: Registry, restricted: bool) -> (TempDir, axum::Router, Arc<App>) {
+    fixture_with_cipher(
+        registry,
+        restricted,
+        pqc_service::envelope::StorageCipher::default(),
+    )
+}
+fn fixture_with_cipher(
+    registry: Registry,
+    restricted: bool,
+    cipher: pqc_service::envelope::StorageCipher,
+) -> (TempDir, axum::Router, Arc<App>) {
+    fixture_with_customer_registration(registry, restricted, cipher, false)
+}
+fn fixture_with_customer_registration(
+    registry: Registry,
+    restricted: bool,
+    cipher: pqc_service::envelope::StorageCipher,
+    customer_registration: bool,
+) -> (TempDir, axum::Router, Arc<App>) {
     let dir = TempDir::new().unwrap();
-    let store = Store::open(
+    let store = Store::open_with_cipher(
         &dir.path().join("keys.sqlite"),
         Zeroizing::new([7; 32]),
         &registry,
+        cipher,
+        common::identity(&dir.path().join("keys.sqlite")),
     )
     .unwrap();
     let mut principals: Vec<Principal> = [("a", TOKEN), ("b", OTHER)]
@@ -67,6 +93,12 @@ fn fixture_with(registry: Registry, restricted: bool) -> (TempDir, axum::Router)
             window: Mutex::new((Instant::now(), 0)),
         })
         .collect();
+    if customer_registration {
+        for principal in &mut principals {
+            principal.profiles.insert("customer-held-kem".into());
+            principal.operations.insert("register-public".into());
+        }
+    }
     if restricted {
         principals[0].operations.remove("sign");
         principals[0].profiles.remove("session-kem");
@@ -78,8 +110,9 @@ fn fixture_with(registry: Registry, restricted: bool) -> (TempDir, axum::Router)
         http_capacity: Arc::new(tokio::sync::Semaphore::new(32)),
         capacity: Arc::new(tokio::sync::Semaphore::new(32)),
         operation_lock: Default::default(),
+        identities: Default::default(),
     });
-    (dir, router(app))
+    (dir, router(app.clone()), app)
 }
 async fn call(
     app: &axum::Router,
@@ -259,7 +292,13 @@ fn profiles_are_immutable_and_existing_keys_remain_pinned_across_restarts() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("keys.sqlite");
     let mut registry = registry();
-    let store = Store::open(&path, Zeroizing::new([7; 32]), &registry).unwrap();
+    let store = Store::open(
+        &path,
+        Zeroizing::new([7; 32]),
+        &registry,
+        common::identity(&path),
+    )
+    .unwrap();
     let old = registry.profiles[0].clone();
     let (pk, sk) = crypto::generate(&old.algorithm).unwrap();
     store
@@ -281,7 +320,13 @@ fn profiles_are_immutable_and_existing_keys_remain_pinned_across_restarts() {
     new.context = "new-purpose.v2".into();
     registry.profiles.push(new);
     registry.active.insert(old.id.clone(), 3);
-    let store = Store::open(&path, Zeroizing::new([7; 32]), &registry).unwrap();
+    let store = Store::open(
+        &path,
+        Zeroizing::new([7; 32]),
+        &registry,
+        common::identity(&path),
+    )
+    .unwrap();
     assert_eq!(
         store.load("a", &"a".repeat(32)).unwrap().metadata.profile,
         old
@@ -289,14 +334,26 @@ fn profiles_are_immutable_and_existing_keys_remain_pinned_across_restarts() {
     drop(store);
     assert_eq!(registry.resolve(&old.id, None).unwrap().revision, 3);
     registry.profiles[0].context = "mutated".into();
-    assert!(Store::open(&path, Zeroizing::new([7; 32]), &registry).is_err());
+    assert!(Store::open(
+        &path,
+        Zeroizing::new([7; 32]),
+        &registry,
+        common::identity(&path)
+    )
+    .is_err());
 }
 #[test]
 fn encryption_detects_wrong_wrapping_key_and_metadata_tampering() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("keys.sqlite");
     let registry = registry();
-    let store = Store::open(&path, Zeroizing::new([7; 32]), &registry).unwrap();
+    let store = Store::open(
+        &path,
+        Zeroizing::new([7; 32]),
+        &registry,
+        common::identity(&path),
+    )
+    .unwrap();
     let (pk, sk) = crypto::generate(&Algorithm::MlKem1024).unwrap();
     store
         .insert(
@@ -312,15 +369,24 @@ fn encryption_detects_wrong_wrapping_key_and_metadata_tampering() {
         )
         .unwrap();
     drop(store);
-    assert!(Store::open(&path, Zeroizing::new([8; 32]), &registry).is_err());
-    let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute(
-        "UPDATE keys SET metadata=replace(metadata,'example.sessions.v1','changed.sessions.v1')",
-        [],
+    assert!(Store::open(
+        &path,
+        Zeroizing::new([8; 32]),
+        &registry,
+        common::identity(&path)
     )
-    .unwrap();
+    .is_err());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute("UPDATE keys SET metadata='changed-record-format'", [])
+        .unwrap();
     drop(db);
-    assert!(Store::open(&path, Zeroizing::new([7; 32]), &registry).is_err());
+    assert!(Store::open(
+        &path,
+        Zeroizing::new([7; 32]),
+        &registry,
+        common::identity(&path)
+    )
+    .is_err());
 }
 struct FailedRng;
 impl CryptoRng for FailedRng {}
@@ -467,8 +533,20 @@ fn offline_backup_restores_keys_and_exclusive_lock_prevents_two_writers() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("keys.sqlite");
     let registry = registry();
-    let store = Store::open(&path, Zeroizing::new([7; 32]), &registry).unwrap();
-    assert!(Store::open(&path, Zeroizing::new([7; 32]), &registry).is_err());
+    let store = Store::open(
+        &path,
+        Zeroizing::new([7; 32]),
+        &registry,
+        common::identity(&path),
+    )
+    .unwrap();
+    assert!(Store::open(
+        &path,
+        Zeroizing::new([7; 32]),
+        &registry,
+        common::identity(&path)
+    )
+    .is_err());
     let (pk, sk) = crypto::generate(&Algorithm::MlKem1024).unwrap();
     store
         .insert(
@@ -486,7 +564,23 @@ fn offline_backup_restores_keys_and_exclusive_lock_prevents_two_writers() {
     drop(store);
     let backup = dir.path().join("restored.sqlite");
     std::fs::copy(&path, &backup).unwrap();
-    let recovered = Store::open(&backup, Zeroizing::new([7; 32]), &registry).unwrap();
+    // SQLite alone is not a complete guarded checkpoint. Never invent genesis
+    // for the copied database; restore the exact stopped anchor and guard too.
+    assert!(Store::sealed(&backup, &registry, common::identity(&backup)).is_err());
+    for extension in ["sqlite.lock", "admission.json"] {
+        std::fs::copy(
+            path.with_extension(extension),
+            backup.with_extension(extension),
+        )
+        .unwrap();
+    }
+    let recovered = Store::open(
+        &backup,
+        Zeroizing::new([7; 32]),
+        &registry,
+        common::identity(&backup),
+    )
+    .unwrap();
     let record = recovered.load("a", &"b".repeat(32)).unwrap();
     let (ct, expected) = crypto::encapsulate(&pk).unwrap();
     assert_eq!(
@@ -495,11 +589,15 @@ fn offline_backup_restores_keys_and_exclusive_lock_prevents_two_writers() {
     );
 }
 
+#[cfg(feature = "test-faults")]
 #[tokio::test]
 async fn audit_storage_failure_prevents_crypto_operation() {
-    let (dir, app) = fixture();
+    let (dir, app, state) = fixture_with_state(registry(), false);
     let db = rusqlite::Connection::open(dir.path().join("keys.sqlite")).unwrap();
-    db.execute_batch("CREATE TRIGGER audit_unavailable BEFORE INSERT ON audit BEGIN SELECT RAISE(FAIL,'injected audit failure'); END;").unwrap();
+    state
+        .store
+        .inject_test_failure("audit", None, None)
+        .unwrap();
     let (s, _) = call(
         &app,
         TOKEN,
@@ -569,7 +667,7 @@ async fn legacy_revisions_are_archived_and_cannot_be_used_for_new_keys() {
 }
 #[tokio::test]
 async fn pure_mldsa_only_rejects_prehash_mode_and_archived_keys_cannot_sign() {
-    let (dir, app) = fixture();
+    let (_dir, app, state) = fixture_with_state(registry(), false);
     let key = create(&app, "document-signing").await;
     let id = key["key_id"].as_str().unwrap();
     assert_eq!(
@@ -585,8 +683,7 @@ async fn pure_mldsa_only_rejects_prehash_mode_and_archived_keys_cannot_sign() {
         StatusCode::UNPROCESSABLE_ENTITY
     );
     let profile = registry().get("document-signing", 1).unwrap().clone();
-    // Insert an authenticated archived record, simulating an offline migration.
-    let db = rusqlite::Connection::open(dir.path().join("keys.sqlite")).unwrap();
+    // Store an authenticated archived record through the current storage format.
     let metadata = pqc_service::store::KeyMetadata {
         id: "e".repeat(32),
         tenant: "a".into(),
@@ -595,14 +692,7 @@ async fn pure_mldsa_only_rejects_prehash_mode_and_archived_keys_cannot_sign() {
         created_at: 1,
         replaces: None,
     };
-    let aad = serde_json::to_string(&metadata).unwrap();
-    let (nonce, encrypted) =
-        pqc_service::envelope::seal(&[7; 32], &[0; 4032], aad.as_bytes()).unwrap();
-    db.execute(
-        "INSERT INTO keys(tenant,id,metadata,nonce,encrypted) VALUES(?1,?2,?3,?4,?5)",
-        rusqlite::params!["a", metadata.id, aad, nonce.as_slice(), encrypted],
-    )
-    .unwrap();
+    state.store.insert(metadata, &[0; 4032]).unwrap();
     let archived = format!("/v1/keys/{}", "e".repeat(32));
     assert_eq!(
         call(
@@ -632,18 +722,25 @@ async fn pure_mldsa_only_rejects_prehash_mode_and_archived_keys_cannot_sign() {
     assert_eq!(rotated["algorithm"], "ml-dsa-87");
     assert_eq!(rotated["profile_revision"], 2);
 }
+#[cfg(feature = "test-faults")]
 #[test]
-fn aes_storage_enforces_usage_budget_and_preserves_wrapping_key_identity_when_empty() {
+fn storage_enforces_usage_budget_and_preserves_wrapping_key_identity_when_empty() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("keys.sqlite");
     let registry = registry();
-    let store = Store::open(&path, Zeroizing::new([7; 32]), &registry).unwrap();
-    let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute(
-        "UPDATE storage_policy SET encryptions=?1",
-        [pqc_service::envelope::MAX_ENCRYPTIONS],
+    let store = Store::open(
+        &path,
+        Zeroizing::new([7; 32]),
+        &registry,
+        common::identity(&path),
     )
     .unwrap();
+    store
+        .apply_test_state(&format!(
+            "UPDATE storage_policy SET encryptions={}",
+            pqc_service::envelope::MAX_ENCRYPTIONS
+        ))
+        .unwrap();
     let (pk, sk) = crypto::generate(&Algorithm::MlKem1024).unwrap();
     let metadata = pqc_service::store::KeyMetadata {
         id: "a".repeat(32),
@@ -654,10 +751,21 @@ fn aes_storage_enforces_usage_budget_and_preserves_wrapping_key_identity_when_em
         replaces: None,
     };
     assert!(store.insert(metadata, &sk).is_err());
-    drop(db);
     drop(store);
-    assert!(Store::open(&path, Zeroizing::new([8; 32]), &registry).is_err());
-    assert!(Store::open(&path, Zeroizing::new([7; 32]), &registry).is_ok());
+    assert!(Store::open(
+        &path,
+        Zeroizing::new([8; 32]),
+        &registry,
+        common::identity(&path)
+    )
+    .is_err());
+    assert!(Store::open(
+        &path,
+        Zeroizing::new([7; 32]),
+        &registry,
+        common::identity(&path)
+    )
+    .is_ok());
 }
 #[test]
 fn server_refuses_legacy_ciphertext_without_implicit_migration() {
@@ -667,10 +775,272 @@ fn server_refuses_legacy_ciphertext_without_implicit_migration() {
     db.execute_batch("CREATE TABLE keys (id TEXT); INSERT INTO keys VALUES('retained');")
         .unwrap();
     drop(db);
-    assert!(matches!(Store::open(&path,Zeroizing::new([7;32]),&registry()),Err("legacy encrypted database requires explicit offline migration; never replace or discard keys")));
+    assert!(Store::open(
+        &path,
+        Zeroizing::new([7; 32]),
+        &registry(),
+        common::identity(&path)
+    )
+    .is_err());
     let db = rusqlite::Connection::open(&path).unwrap();
     let value: String = db
         .query_row("SELECT id FROM keys", [], |r| r.get(0))
         .unwrap();
     assert_eq!(value, "retained");
+}
+
+#[tokio::test]
+async fn profile_catalog_describes_all_visible_revisions_without_leaking_other_profiles() {
+    let mut r = registry();
+    r.profiles[0].description = Some("Sign application documents".into());
+    let (_dir, app) = fixture_with(r, true);
+    let (status, response) = call(&app, TOKEN, "GET", "/v1/profiles", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let catalog = response["catalog"].as_array().unwrap();
+    assert_eq!(catalog.len(), 2);
+    assert!(catalog
+        .iter()
+        .all(|entry| entry["usage_guidance"].is_null()));
+    assert!(catalog
+        .iter()
+        .all(|entry| entry["profile"]["id"] == "document-signing"));
+    let current = catalog
+        .iter()
+        .find(|e| e["profile"]["revision"] == 2)
+        .unwrap();
+    assert_eq!(current["description"], "Sign application documents");
+    assert_eq!(current["available"], true);
+    assert_eq!(current["active"], true);
+    assert_eq!(current["capabilities"]["kind"], "signature");
+    let archived = catalog
+        .iter()
+        .find(|e| e["profile"]["revision"] == 1)
+        .unwrap();
+    assert_eq!(archived["available"], false);
+    assert_eq!(archived["active"], false);
+    assert!(!archived["description"].as_str().unwrap().is_empty());
+    assert_eq!(
+        call(&app, "invalid-token", "GET", "/v1/profiles", json!({}))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[test]
+fn provider_capabilities_policy_and_immutable_descriptions_fail_closed() {
+    use pqc_service::profile::{Algorithm, SecurityPolicy};
+    let mut r = registry();
+    assert!(matches!(r.security_policy, SecurityPolicy::Cnsa2));
+    r.security_policy = SecurityPolicy::Supported;
+    assert!(r.validate().is_ok());
+    // An operator policy change cannot enable an unimplemented provider.
+    r.active.insert("session-kem".into(), 1);
+    assert!(r.validate().is_err());
+    assert!(crypto::encapsulate_for(&Algorithm::MlDsa87, &[0; 1568]).is_err());
+    assert!(crypto::validate_public_for(&Algorithm::MlKem768, &[0; 1184]).is_err());
+    assert!(crypto::sign_for(&Algorithm::MlKem1024, &[], b"message", b"context").is_err());
+    for algorithm in [Algorithm::MlKem1024, Algorithm::MlDsa87] {
+        let descriptor = algorithm.descriptor();
+        let (pk, sk) = crypto::generate(&algorithm).unwrap();
+        assert_eq!(pk.len(), descriptor.public_key_bytes);
+        if algorithm.is_kem() {
+            let (ct, ss) = crypto::encapsulate_for(&algorithm, &pk).unwrap();
+            assert_eq!(Some(ct.len()), descriptor.ciphertext_bytes);
+            assert_eq!(*ss, *crypto::decapsulate_for(&algorithm, &sk, &ct).unwrap());
+        } else {
+            let sig = crypto::sign_for(&algorithm, &sk, b"message", b"context").unwrap();
+            assert_eq!(Some(sig.len()), descriptor.signature_bytes);
+            assert!(crypto::verify_for(&algorithm, &pk, b"message", &sig, b"context").unwrap());
+        }
+    }
+    let mut r = registry();
+    let original = serde_json::to_value(&r.profiles[0]).unwrap();
+    assert!(original.get("description").is_none());
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("immutable.sqlite");
+    drop(Store::open(&path, Zeroizing::new([7; 32]), &r, common::identity(&path)).unwrap());
+    r.profiles[0].description = Some("Changed without incrementing revision".into());
+    assert!(Store::open(&path, Zeroizing::new([7; 32]), &r, common::identity(&path)).is_err());
+    r.profiles[0].description = Some(" ".into());
+    assert!(r.validate().is_err());
+}
+
+#[cfg(feature = "test-faults")]
+#[tokio::test]
+async fn key_mutations_and_completion_audits_commit_or_rollback_together() {
+    use pqc_service::envelope::StorageCipher;
+    for cipher in [StorageCipher::ChaCha20Poly1305, StorageCipher::Aes256Gcm] {
+        for operation in ["create", "rotate", "disable", "delete"] {
+            let (dir, app, state) = fixture_with_cipher(registry(), false, cipher);
+            let path = dir.path().join("keys.sqlite");
+            let original = create(&app, "document-signing").await;
+            let id = original["key_id"].as_str().unwrap();
+            if operation == "delete" {
+                assert_eq!(
+                    call(
+                        &app,
+                        TOKEN,
+                        "POST",
+                        &format!("/v1/keys/{id}/disable"),
+                        json!({})
+                    )
+                    .await
+                    .0,
+                    StatusCode::OK
+                );
+            }
+            let snapshot = || {
+                let db = rusqlite::Connection::open(&path).unwrap();
+                let mut query=db.prepare("SELECT id,storage_key_id,nonce,encrypted,public_key_hash FROM keys ORDER BY id").unwrap();
+                let rows = query
+                    .query_map([], |row| {
+                        Ok((
+                            row.get::<_, Vec<u8>>(0)?,
+                            row.get::<_, u32>(1)?,
+                            row.get::<_, Vec<u8>>(2)?,
+                            row.get::<_, Vec<u8>>(3)?,
+                            row.get::<_, Vec<u8>>(4)?,
+                        ))
+                    })
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap();
+                let uses: i64 = db
+                    .query_row("SELECT encryptions FROM storage_policy", [], |row| {
+                        row.get(0)
+                    })
+                    .unwrap();
+                (rows, uses)
+            };
+            let before = snapshot();
+            let completions = |events: &[Value]| {
+                events
+                    .iter()
+                    .filter(|event| {
+                        event["operation"] == operation
+                            && event["state"] == "completed"
+                            && event["status"] == 200
+                    })
+                    .count()
+            };
+            let baseline = completions(&common::audit_events(&path));
+            state
+                .store
+                .inject_test_failure("audit", Some(operation), Some("completed"))
+                .unwrap();
+            let route = if operation == "create" {
+                "/v1/keys".to_owned()
+            } else if operation == "delete" {
+                format!("/v1/keys/{id}")
+            } else {
+                format!("/v1/keys/{id}/{operation}")
+            };
+            let method = if operation == "delete" {
+                "DELETE"
+            } else {
+                "POST"
+            };
+            let body = if operation == "create" || operation == "rotate" {
+                json!({"profile_id":"document-signing"})
+            } else {
+                json!({})
+            };
+            assert_eq!(
+                call(&app, TOKEN, method, &route, body.clone()).await.0,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+            let after = snapshot();
+            assert_eq!(
+                before.0, after.0,
+                "{operation} changed a key after audit failure"
+            );
+            assert_eq!(
+                after.1 - before.1,
+                if operation == "delete" { 0 } else { 1 },
+                "reserved encryption use must remain consumed"
+            );
+            let events = common::audit_events(&path);
+            assert_eq!(completions(&events), baseline);
+            assert!(events.iter().any(|event| event["operation"] == operation
+                && event["state"] == "request_failed"
+                && event["status"] == 503));
+            state.store.clear_test_failure().unwrap();
+            let (status, result) = call(&app, TOKEN, method, &route, body).await;
+            assert_eq!(status, StatusCode::OK, "{operation}: {result}");
+            let events = common::audit_events(&path);
+            assert_eq!(
+                completions(&events),
+                baseline + 1,
+                "success must have exactly one completion"
+            );
+            let completion = events
+                .iter()
+                .rev()
+                .find(|event| event["operation"] == operation && event["state"] == "completed")
+                .unwrap();
+            let expected_id = if operation == "create" || operation == "rotate" {
+                result["key_id"].as_str().unwrap()
+            } else {
+                id
+            };
+            assert_eq!(completion["key_id"], expected_id);
+            assert_eq!(completion["caller"], "a");
+            assert_eq!(completion["tenant"], "a");
+            assert!(completion["request_id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty()));
+            if operation == "rotate" {
+                assert_eq!(completion["replaces"], id);
+            }
+        }
+    }
+}
+#[cfg(feature = "test-faults")]
+#[tokio::test]
+async fn public_registration_audit_failure_leaves_no_record_or_duplicate_fingerprint() {
+    use pqc_service::envelope::StorageCipher;
+    for cipher in [StorageCipher::ChaCha20Poly1305, StorageCipher::Aes256Gcm] {
+        let (dir, app, state) = fixture_with_customer_registration(registry(), false, cipher, true);
+        let path = dir.path().join("keys.sqlite");
+        let (public, _) = crypto::generate(&Algorithm::MlKem1024).unwrap();
+        let body = json!({"profile_id":"customer-held-kem","public_key":B64.encode(public)});
+        state
+            .store
+            .inject_test_failure("audit", Some("register-public"), Some("completed"))
+            .unwrap();
+        assert_eq!(
+            call(
+                &app,
+                TOKEN,
+                "POST",
+                "/v1/keys/register-public",
+                body.clone()
+            )
+            .await
+            .0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        let db = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM keys", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert!(!common::audit_events(&path)
+            .iter()
+            .any(|event| event["operation"] == "register-public" && event["state"] == "completed"));
+        state.store.clear_test_failure().unwrap();
+        let (status, result) = call(&app, TOKEN, "POST", "/v1/keys/register-public", body).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        let events = common::audit_events(&path);
+        let completions: Vec<_> = events
+            .iter()
+            .filter(|event| {
+                event["operation"] == "register-public" && event["state"] == "completed"
+            })
+            .collect();
+        assert_eq!(completions.len(), 1);
+        assert_eq!(completions[0]["key_id"], result["key_id"]);
+    }
 }

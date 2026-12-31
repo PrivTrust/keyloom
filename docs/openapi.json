@@ -20,7 +20,7 @@
     "/v1/profiles": {
       "get": {
         "operationId": "listProfiles",
-        "summary": "Caller-allowed profiles and active defaults; module qualification is not established",
+        "summary": "List caller-allowed profiles with descriptions, usage guidance, capabilities and active revisions",
         "x-required-operation": "profiles",
         "responses": {
           "200": {
@@ -302,13 +302,25 @@
                 "encryptionSha384": {
                   "summary": "ML-KEM-1024 + client HKDF-SHA-384 + AES-256-GCM",
                   "value": {
-                    "profile_id": "encryption-standard"
+                    "profile_id": "encryption-aes-sha384"
                   }
                 },
                 "encryptionSha512": {
                   "summary": "ML-KEM-1024 + client HKDF-SHA-512 + AES-256-GCM",
                   "value": {
-                    "profile_id": "encryption-sha512"
+                    "profile_id": "encryption-aes-sha512"
+                  }
+                },
+                "encryptionChaChaSha384": {
+                  "summary": "ML-KEM-1024 + client HKDF-SHA-384 + ChaCha20-Poly1305",
+                  "value": {
+                    "profile_id": "encryption-chacha20-poly1305-sha384"
+                  }
+                },
+                "encryptionChaChaSha512": {
+                  "summary": "ML-KEM-1024 + client HKDF-SHA-512 + ChaCha20-Poly1305",
+                  "value": {
+                    "profile_id": "encryption-chacha20-poly1305-sha512"
                   }
                 }
               }
@@ -1932,13 +1944,64 @@
         },
         "x-max-body-bytes": 100000
       }
+    },
+    "/v1/auth/whoami": {
+      "get": {
+        "operationId": "getWorkloadIdentity",
+        "description": "Authenticated workload identity and nonsecret credential fingerprint. Available while sealed; does not access private keys.",
+        "responses": {
+          "200": {
+            "description": "Current workload credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "api_version",
+                    "identity",
+                    "kind",
+                    "credential_id",
+                    "expires_at"
+                  ],
+                  "properties": {
+                    "api_version": {
+                      "const": "v1"
+                    },
+                    "identity": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "const": "workload"
+                    },
+                    "credential_id": {
+                      "type": "string"
+                    },
+                    "expires_at": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, expired or locally revoked workload credential."
+          }
+        }
+      }
     }
   },
   "components": {
     "securitySchemes": {
       "bearerAuth": {
         "type": "http",
-        "scheme": "bearer"
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Production access JWT (ML-DSA-87 or explicitly enabled RS256/ES256/ES384; 16384-byte credential limit) for the explicitly configured issuer, audience and subject. Human operator tokens are not accepted. Static tokens are development-only."
       }
     },
     "schemas": {
@@ -1997,7 +2060,8 @@
         "properties": {
           "profile_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "description": "Caller-allowed customer-custody profile, for example customer-encryption-aes-sha512 or customer-encryption-chacha20-poly1305-sha512."
           },
           "profile_revision": {
             "type": "integer",
@@ -2175,6 +2239,12 @@
           "encryption_suite": {
             "$ref": "#/components/schemas/EncryptionSuite",
             "description": "Optional pinned KDF/cipher composition. Allowed only with ML-KEM-1024 and local-encryption policy. Absent for historical KEM-only profiles; do not assume a default suite."
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Human-readable purpose. Part of the immutable profile revision; omitted on historical profiles."
           }
         },
         "required": [
@@ -2341,7 +2411,11 @@
             "const": "v1"
           },
           "security_policy": {
-            "const": "cnsa-2.0-algorithms"
+            "type": "string",
+            "enum": [
+              "cnsa-2.0-algorithms",
+              "supported-algorithms"
+            ]
           },
           "module_validation": {
             "const": "not-established"
@@ -2364,6 +2438,13 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 4294967295
+            }
+          },
+          "catalog": {
+            "type": "array",
+            "description": "All caller-allowed configured revisions, including archived/unavailable profiles. Unknown algorithms are never silently selected.",
+            "items": {
+              "$ref": "#/components/schemas/ProfileCatalogEntry"
             }
           }
         },
@@ -2675,7 +2756,11 @@
             ]
           },
           "cipher": {
-            "const": "aes-256-gcm"
+            "type": "string",
+            "enum": [
+              "aes-256-gcm",
+              "chacha20-poly1305"
+            ]
           }
         }
       },
@@ -2705,7 +2790,11 @@
             ]
           },
           "cipher": {
-            "const": "aes-256-gcm"
+            "type": "string",
+            "enum": [
+              "aes-256-gcm",
+              "chacha20-poly1305"
+            ]
           },
           "key_bytes": {
             "const": 32
@@ -2729,6 +2818,163 @@
             "const": true
           }
         }
+      },
+      "AlgorithmCapabilities": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "kem",
+              "signature"
+            ]
+          },
+          "implemented": {
+            "type": "boolean"
+          },
+          "public_key_bytes": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "ciphertext_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "signature_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "description": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "implemented",
+          "public_key_bytes",
+          "ciphertext_bytes",
+          "signature_bytes",
+          "description"
+        ],
+        "additionalProperties": true
+      },
+      "ProfileCatalogEntry": {
+        "type": "object",
+        "properties": {
+          "profile": {
+            "$ref": "#/components/schemas/Profile"
+          },
+          "description": {
+            "type": "string"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/AlgorithmCapabilities"
+          },
+          "available": {
+            "type": "boolean",
+            "description": "Provider implemented and permitted by deployment policy; operation permissions remain independently enforced."
+          },
+          "active": {
+            "type": "boolean",
+            "description": "Default revision for this profile ID."
+          },
+          "usage_guidance": {
+            "description": "Advisory selection guidance for this exact profile revision, or null if none is configured. Filtered by the same caller profile grants as the containing entry. Text limits are UTF-8 bytes in the service.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProfileGuidance"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "document_plaintext_received": {
+            "type": "boolean",
+            "description": "Whether the profile declares sign/verify operations that receive original message plaintext when available and authorized. Base64 does not hide plaintext. False means no original document/message plaintext in supported requests, not no visibility to digests, metadata, KEM material or recoverable encryption keys."
+          }
+        },
+        "required": [
+          "profile",
+          "description",
+          "capabilities",
+          "available",
+          "active",
+          "usage_guidance",
+          "document_plaintext_received"
+        ],
+        "additionalProperties": true
+      },
+      "ProfileGuidance": {
+        "type": "object",
+        "description": "Operator-authored advisory selection information for one configured profile revision. It does not change cryptographic policy or certify suitability/compliance. May be revised without changing stored key definitions.",
+        "properties": {
+          "profile_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "profile_revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "x-max-utf8-bytes": 1024,
+            "description": "Nonblank advisory text, limited to 1,024 UTF-8 bytes by the service."
+          },
+          "recommended_uses": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 16,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024,
+              "x-max-utf8-bytes": 1024,
+              "description": "Nonblank advisory text, limited to 1,024 UTF-8 bytes by the service."
+            }
+          },
+          "considerations": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 16,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024,
+              "x-max-utf8-bytes": 1024,
+              "description": "Nonblank advisory text, limited to 1,024 UTF-8 bytes by the service."
+            }
+          },
+          "operational_requirements": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 16,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024,
+              "x-max-utf8-bytes": 1024,
+              "description": "Nonblank advisory text, limited to 1,024 UTF-8 bytes by the service."
+            }
+          }
+        },
+        "required": [
+          "profile_id",
+          "profile_revision",
+          "summary",
+          "recommended_uses",
+          "considerations",
+          "operational_requirements"
+        ],
+        "additionalProperties": false
       }
     }
   }

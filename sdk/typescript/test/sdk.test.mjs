@@ -41,7 +41,7 @@ test("independent HKDF vectors", () => {
     );
 });
 test("local encryption vectors and tamper rejection", () => {
-  for (const c of fixture("local-aes-v1.json")) {
+  for (const c of fixture("local-aes-v1.json").concat(fixture("local-chacha20poly1305-v1.json"))) {
     assert.equal(
       encryptionHeader(c.key, c.packet).toString("hex"),
       c.header_hex,
@@ -71,6 +71,9 @@ test("local encryption vectors and tamper rejection", () => {
       "private",
     );
     assert.notEqual(packet.salt, c.packet.salt);
+    const empty = encryptLocal(c.key, c.exchange, Buffer.alloc(0));
+    assert.equal(decode64(empty.ciphertext).length, 16);
+    assert.equal(decryptLocal(c.key, c.exchange, empty, Buffer.alloc(0)).length, 0);
     for (const field of [
       "salt",
       "nonce",
@@ -91,6 +94,7 @@ test("local encryption vectors and tamper rejection", () => {
       ["profile_revision", 99],
       ["key_id", "f".repeat(32)],
       ["format", "v2"],
+      ["format", c.packet.format === "keyloom-local-aes-v1" ? "keyloom-local-chacha20poly1305-v1" : "keyloom-local-aes-v1"],
       ["extra", "x"],
     ])
       assert.throws(() =>
@@ -145,7 +149,7 @@ test(
   async () => {
     const cfg = JSON.parse(readFileSync(process.env.KEYLOOM_TEST_CONFIG));
     const c = new Client("http://localhost", {
-      token: cfg.token,
+      token: () => readFileSync(cfg.token_file, "utf8").trim(),
       unixSocket: cfg.socket,
     });
     const doc = decode64(cfg.document);
@@ -166,10 +170,12 @@ test(
           Buffer.from("customer=private"),
         );
       }
+      result.packetchacha = await c.encryptDocument(cfg.encchacha, doc, Buffer.from("customer=private"));
+      result.packetchacha512 = await c.encryptDocument(cfg.encchacha512, doc, Buffer.from("customer=private"));
       writeFileSync(cfg.output + "/typescript.json", JSON.stringify(result));
       assert.equal((await c.profiles()).api_version, "v1");
       const registered = await c.registerPublic(
-        "customer-encryption-sha512",
+        "customer-encryption-chacha20-poly1305-sha512",
         decode64(cfg.public_keys[1]),
         1,
       );
@@ -180,7 +186,7 @@ test(
         (e) => e instanceof APIError && e.status === 403,
       );
       const raw = new Client("http://localhost", {
-        token: cfg.token,
+        token: () => readFileSync(cfg.token_file, "utf8").trim(),
         unixSocket: cfg.socket,
         allowMessageSigning: true,
       });
@@ -197,8 +203,8 @@ test(
           .valid,
         true,
       );
-      const temp = await c.createKey("encryption-standard", 1);
-      const rot = await c.rotateKey(temp.key_id, "encryption-sha512", 1);
+      const temp = await c.createKey("encryption-aes-sha384", 1);
+      const rot = await c.rotateKey(temp.key_id, "encryption-aes-sha512", 1);
       await c.disableKey(temp.key_id);
       await c.deleteKey(temp.key_id);
       assert.equal((await c.getKey(rot.key_id)).profile_revision, 1);
@@ -206,6 +212,8 @@ test(
       for (const name of readdirSync(cfg.output)) {
         if (!name.endsWith(".json")) continue;
         const result = JSON.parse(readFileSync(cfg.output + "/" + name));
+        assert.deepEqual(await c.decryptDocument(cfg.encchacha512, result.packetchacha512, Buffer.from("customer=private")), doc);
+        assert.deepEqual(await c.decryptDocument(cfg.encchacha, result.packetchacha, Buffer.from("customer=private")), doc);
         for (const n of ["384", "512"]) {
           assert.equal(
             await c.verifyDocument(
@@ -228,3 +236,20 @@ test(
     }
   },
 );
+
+test("credential provider rotates without rebuilding the client and rejects invalid values", async () => {
+  let token = "first-credential";
+  const seen = [];
+  const server = createServer((req, res) => {
+    seen.push(req.headers.authorization);
+    res.end(JSON.stringify({ api_version: "v1", profiles: [] }));
+  });
+  await new Promise(r => server.listen(0, "127.0.0.1", r));
+  const client = new Client("http://127.0.0.1:" + server.address().port, { token: () => token, allowInsecureHttp: true });
+  try {
+    await client.profiles(); token = "second-credential"; await client.profiles();
+    token = "invalid\ncredential";
+    assert.throws(() => client.profiles(), ProtocolError);
+    assert.deepEqual(seen, ["Bearer first-credential", "Bearer second-credential"]);
+  } finally {client.close(); await new Promise(r => server.close(r));}
+});

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "receipts": [
+    {
+      "file": "/srv/privtrust/ceremony/ready/service-node-1.json",
+      "sha384": "replace-with-returned-ready-sha384"
+    },
+    {
+      "file": "/srv/privtrust/ceremony/ready/local-audit-node-1.json",
+      "sha384": "replace-with-returned-ready-sha384"
+    },
+    {
+      "file": "/srv/privtrust/ceremony/ready/receiver-node-1.json",
+      "sha384": "replace-with-returned-ready-sha384"
+    }
+  ]
+}

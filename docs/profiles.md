@@ -42,7 +42,7 @@ The database persists canonical definitions and rejects attempts to mutate an ex
 
 Rotation creates a new key using the requested profile/revision, or the requested profile's current default, and records the old ID as `replaces`. It does not disable or delete the old key: applications migrate first, then explicitly disable it. Disabling blocks signing, encapsulation, and decapsulation, while public-key access and verification remain available. Deletion requires disabling first.
 
-Caller policy is independent of profile policy. Each caller has a fixed tenant, an operation allowlist, a profile-ID allowlist, and a per-minute request limit. Tightening caller permissions takes effect at restart and applies to existing keys. A profile revision is immutable; emergency operation revocation uses caller policy or key disabling. A suite-policy upgrade can archive an algorithm without rewriting its historical definition. Archived keys retain their metadata and public keys but cannot sign, verify, encapsulate, or decapsulate in this service. This initial service supports a single writer process; it holds an exclusive sidecar file lock and serializes lifecycle operations with crypto execution.
+Caller policy is independent of profile policy. Each caller has a fixed tenant, an operation allowlist, a profile-ID allowlist, and a per-minute request limit. Tightening caller permissions takes effect at restart and applies to existing keys. A profile revision is immutable; emergency operation revocation uses caller policy or key disabling. A suite-policy upgrade can archive an algorithm without rewriting its historical definition. Archived keys retain their metadata and public keys but cannot sign, verify, encapsulate, or decapsulate in this service. Standalone mode supports one writer process. [Raft mode](raft.md) replicates committed changes under an elected leader. Each node holds its own exclusive file lock and serializes lifecycle operations with crypto execution; online cluster catalog/client-policy updates are not yet supported.
 
 Breaking HTTP or cryptographic operation semantics require a new API version. Adding a configured profile using existing supported policies does not. Unsupported profile fields or algorithms fail closed rather than being ignored. There is no hot reload in this release.
 
@@ -73,4 +73,75 @@ SHA-512 here is the customer's **external document hash**. ML-DSA-87 still execu
 
 ## Named encryption combinations
 
-`encryption-standard` selects ML-KEM-1024 + HKDF-SHA-384 + AES-256-GCM; `encryption-sha512` selects ML-KEM-1024 + HKDF-SHA-512 + AES-256-GCM. `customer-encryption-sha512` selects the second combination with customer-held private keys. These are new independent names, so existing definitions remain unchanged. The optional typed `encryption_suite` holds `kdf` and `cipher`; invalid primitive or policy combinations fail closed. Key and KEM-operation responses expose both the complete pinned `profile_configuration` and resolved `encryption_parameters`. HKDF/AES execution stays in the customer SDK. See [encryption-profiles.md](encryption-profiles.md) for the role assignments, fixed sizes, custody semantics, and remaining protocol requirements.
+The six named encryption profiles provide matching AES-256-GCM and
+ChaCha20-Poly1305 choices: service-held ML-KEM-1024 keys with HKDF-SHA-384 or
+HKDF-SHA-512, and customer-held private keys with HKDF-SHA-512. Names explicitly
+identify the cipher and hash; cryptographic selection still uses the typed,
+pinned `encryption_suite`, never name parsing. Descriptions and complete
+configurations are returned by discovery, with `encryption_parameters` on key
+and KEM responses. HKDF and authenticated data encryption execute in the SDK.
+These names supersede earlier pre-release names without compatibility aliases.
+See [encryption-profiles.md](encryption-profiles.md) for the complete list,
+custody semantics, fixed sizes and protocol requirements.
+
+## Algorithm agility and profile discovery
+
+`GET /v1/profiles` is the authenticated profile discovery API (requires the
+`profiles` operation). It lists only profile IDs granted to the caller. Its
+existing `profiles`, `archived_profiles`, and `active` fields are preserved.
+The additive `catalog` field includes every visible configured revision:
+
+- `profile`: the complete immutable profile definition.
+- `description`: the configured description, or a built-in algorithm description
+  for historical profiles without that optional field.
+- `document_plaintext_received`: whether the profile declares original-message
+  sign/verify input (true); digest-only/local encryption are false. This describes
+  plaintext submission, not absence of metadata or service-known encryption secrets.
+- `usage_guidance`: advisory summary, recommended uses, considerations and operational
+  requirements for the exact revision, or null when none is configured. This is
+  separate from stored key definitions and may be updated without rewriting keys.
+- `capabilities`: provider kind, implementation availability, public-key size,
+  KEM ciphertext size or signature size, and algorithm description.
+- `available`: the provider is implemented and allowed by deployment policy.
+  Per-caller operation permissions, custody, disabled keys and sealed state
+  remain independently enforced.
+- `active`: this revision is the default for its profile ID. An available pinned
+  revision can still be used when it is not the default.
+
+A profile can include an optional nonblank UTF-8 `description` of at most 1,024
+bytes. This field is part of its immutable definition: add a new revision when
+adding or changing it on an existing persisted profile. Absent descriptions are
+not serialized, preserving historical definitions and authenticated metadata.
+Do not edit an existing deployed example profile revision to add a description.
+
+The optional registry-level `security_policy` defaults to
+`cnsa-2.0-algorithms`, preserving the existing algorithm allowlist. An explicit
+`supported-algorithms` policy permits implemented providers independently of
+CNSA alignment. Neither policy enables missing providers or establishes module
+validation. Unknown algorithm identifiers fail configuration parsing.
+
+### Adding an algorithm provider
+
+1. Add an exact, parameter-set-specific identifier to `Algorithm`, with its name
+   and capability descriptor in `src/profile.rs`. Keep identifiers stable.
+2. Implement key generation and the applicable algorithm-aware entry points in
+   `src/crypto.rs`. Unsupported operations must fail closed. API routing uses the
+   pinned key algorithm; it must never infer an algorithm from key lengths.
+3. Review deployment policy explicitly; do not automatically label a new
+   algorithm CNSA-aligned. Add new immutable profile revisions and active defaults.
+4. Update OpenAPI identifiers, algorithm-specific request limits, provider vectors,
+   malformed-input and RNG-failure tests, persistence/restart tests, and SDK support.
+   Registration and digest-verification JSON limits scale with configured provider
+   sizes, with an 8,192-byte floor and a 100,000-byte ceiling. General requests
+   also have a 100,000-byte limit; review this ceiling for larger providers.
+5. For a new encryption cipher, extend `EncryptionCipher` and its size descriptor,
+   implement the customer-side SDK primitive, and define an explicitly supported
+   packet format. Keep `keyloom-local-aes-v1` and its golden vectors unchanged.
+   Digest formats likewise require semantic review for any new signing algorithm.
+
+HQC remains a future KEM provider. ChaCha20-Poly1305 is supported as a
+customer-side authenticated cipher through the separately named encryption profile.
+Profiles select registered implementations; configuration alone cannot supply
+new cryptography. Adding a provider does not require changing `/v1`, existing
+key IDs, operation shapes, or old ciphertext formats. Clients must explicitly
+support new algorithm identifiers and formats and reject unknown choices.

@@ -214,13 +214,13 @@ export function validateKey(key: Key, policy: string): Profile {
       p.algorithm === "ml-kem-1024" &&
         p.encryption_suite &&
         ["hkdf-sha384", "hkdf-sha512"].includes(p.encryption_suite.kdf) &&
-        p.encryption_suite.cipher === "aes-256-gcm",
+        ["aes-256-gcm", "chacha20-poly1305"].includes(p.encryption_suite.cipher),
     );
     need(
       parametersMatch(key.encryption_parameters, {
         kem: "ml-kem-1024",
         kdf: p.encryption_suite.kdf,
-        cipher: "aes-256-gcm",
+        cipher: p.encryption_suite.cipher,
         key_bytes: 32,
         hkdf_salt_bytes: 32,
         nonce_bytes: 12,
@@ -322,6 +322,11 @@ export function deriveKey(
     prk.fill(0);
   }
 }
+function localFormat(cipher: string): [string, string] {
+  if (cipher === "aes-256-gcm") return ["keyloom-local-aes-v1", "KEYLOOM-LOCAL-AES\0\x01"];
+  if (cipher === "chacha20-poly1305") return ["keyloom-local-chacha20poly1305-v1", "KEYLOOM-LOCAL-CHACHA20POLY1305\0\x01"];
+  throw new ProtocolError();
+}
 export function encryptionHeader(key: Key, packet: LocalPacket): Buffer {
   const p = validateKey(key, "local-encryption");
   need(
@@ -342,14 +347,14 @@ export function encryptionHeader(key: Key, packet: LocalPacket): Buffer {
     ),
   );
   need(
-    packet.format === "keyloom-local-aes-v1" &&
+    packet.format === localFormat(p.encryption_suite!.cipher)[0] &&
       packet.key_id === key.key_id &&
       packet.profile_id === p.id &&
       packet.profile_revision === p.revision &&
       packet.kdf === p.encryption_suite!.kdf,
   );
   return Buffer.concat([
-    Buffer.from("KEYLOOM-LOCAL-AES\0\x01"),
+    Buffer.from(localFormat(p.encryption_suite!.cipher)[1]),
     lp("v1"),
     lp(key.key_id),
     lp(p.id),
@@ -357,7 +362,7 @@ export function encryptionHeader(key: Key, packet: LocalPacket): Buffer {
     lp(p.context),
     lp("ml-kem-1024"),
     lp(packet.kdf),
-    lp("aes-256-gcm"),
+    lp(p.encryption_suite!.cipher),
     lp(decode64(packet.kem_ciphertext, 1568)),
     lp(decode64(packet.salt, 32)),
     lp(decode64(packet.nonce, 12)),
@@ -378,7 +383,7 @@ export function encryptLocal(
   );
   need(plaintext.length <= MAX_OBJECT_BYTES && aad.length <= 65535);
   const packet: LocalPacket = {
-    format: "keyloom-local-aes-v1",
+    format: localFormat(key.encryption_parameters!.cipher)[0],
     key_id: key.key_id,
     profile_id: key.profile_id,
     profile_revision: key.profile_revision,
@@ -390,19 +395,17 @@ export function encryptLocal(
     ciphertext: "",
   };
   const header = encryptionHeader(key, packet);
-  const aesKey = deriveKey(
+  const objectKey = deriveKey(
     packet.kdf,
     decode64(exchange.shared_secret, 32),
     decode64(packet.salt),
     header,
   );
   try {
-    const cipher = createCipheriv(
-      "aes-256-gcm",
-      aesKey,
-      decode64(packet.nonce),
-    );
-    cipher.setAAD(header);
+    const cipher = key.encryption_parameters!.cipher === "chacha20-poly1305"
+      ? createCipheriv("chacha20-poly1305", objectKey, decode64(packet.nonce), { authTagLength: 16 })
+      : createCipheriv("aes-256-gcm", objectKey, decode64(packet.nonce), { authTagLength: 16 });
+    cipher.setAAD(header, { plaintextLength: plaintext.length });
     packet.ciphertext = Buffer.concat([
       cipher.update(plaintext),
       cipher.final(),
@@ -410,7 +413,7 @@ export function encryptLocal(
     ]).toString("base64");
     return packet;
   } finally {
-    aesKey.fill(0);
+    objectKey.fill(0);
   }
 }
 export function decryptLocal(
@@ -427,19 +430,17 @@ export function decryptLocal(
   );
   const ciphertext = decode64(packet.ciphertext);
   need(ciphertext.length >= 16 && ciphertext.length <= MAX_OBJECT_BYTES + 16);
-  const aesKey = deriveKey(
+  const objectKey = deriveKey(
     packet.kdf,
     decode64(exchange.shared_secret, 32),
     decode64(packet.salt),
     header,
   );
   try {
-    const cipher = createDecipheriv(
-      "aes-256-gcm",
-      aesKey,
-      decode64(packet.nonce),
-    );
-    cipher.setAAD(header);
+    const cipher = key.encryption_parameters!.cipher === "chacha20-poly1305"
+      ? createDecipheriv("chacha20-poly1305", objectKey, decode64(packet.nonce), { authTagLength: 16 })
+      : createDecipheriv("aes-256-gcm", objectKey, decode64(packet.nonce), { authTagLength: 16 });
+    cipher.setAAD(header, { plaintextLength: ciphertext.length - 16 });
     cipher.setAuthTag(ciphertext.subarray(-16));
     return Buffer.concat([
       cipher.update(ciphertext.subarray(0, -16)),
@@ -448,11 +449,11 @@ export function decryptLocal(
   } catch {
     throw new ProtocolError();
   } finally {
-    aesKey.fill(0);
+    objectKey.fill(0);
   }
 }
 export interface ClientOptions {
-  token: string;
+  token: string | (() => string);
   unixSocket?: string;
   timeoutMs?: number;
   allowInsecureHttp?: boolean;
@@ -460,7 +461,7 @@ export interface ClientOptions {
   ca?: string | Buffer;
 }
 export class Client {
-  #token: string;
+  #token: string | (() => string);
   #url: URL;
   #options: ClientOptions;
   #agent: http.Agent | https.Agent;
@@ -475,8 +476,8 @@ export class Client {
     );
     need(!u.username && !u.password && !u.search && !u.hash && !!u.hostname);
     need(
-      typeof options.token === "string" &&
-        /^[\x21-\x7e]{1,4096}$/.test(options.token),
+      typeof options.token === "function" || (typeof options.token === "string" &&
+        /^[\x21-\x7e]{1,16384}$/.test(options.token)),
     );
     need(
       Number.isFinite(options.timeoutMs ?? 30000) &&
@@ -516,6 +517,11 @@ export class Client {
     body?: object,
   ): Promise<T> {
     if (this.#closed) return Promise.reject(new APIError(0, "canceled"));
+    let token: string;
+    try { token = typeof this.#token === "function" ? this.#token() : this.#token; }
+    catch { throw new ProtocolError(); }
+    need(typeof token === "string" && /^[\x21-\x7e]{1,16384}$/.test(token));
+    if (this.#closed) return Promise.reject(new APIError(0, "canceled"));
     const payload = body === undefined ? undefined : JSON.stringify(body);
     need(payload === undefined || Buffer.byteLength(payload) <= 100000);
     return new Promise((resolve, reject) => {
@@ -534,7 +540,7 @@ export class Client {
           ca: this.#options.ca,
           agent: this.#agent,
           headers: {
-            Authorization: "Bearer " + this.#token,
+            Authorization: "Bearer " + token,
             "Content-Type": "application/json",
             Accept: "application/json",
           },

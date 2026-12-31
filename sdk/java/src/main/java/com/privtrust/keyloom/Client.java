@@ -16,6 +16,7 @@ import java.util.concurrent.Flow;
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
 import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 /** Customer-only v1 client. No telemetry, redirects, retries, or operator keys. */
@@ -86,6 +87,18 @@ public final class Client {
 
   private final URI base;
   private final String token;
+  private final java.util.function.Supplier<String> tokenProvider;
+  public static Client withTokenProvider(String baseUrl, java.util.function.Supplier<String> provider, Options options) {
+    need(provider != null);
+    return new Client(baseUrl, "credential-provider", options, provider);
+  }
+  private String credential() {
+    try {
+      String value = tokenProvider == null ? token : tokenProvider.get();
+      need(value != null && value.matches("[\\x21-\\x7e]{1,16384}"));
+      return value;
+    } catch (RuntimeException error) { throw new ProtocolException(); }
+  }
   private final Options options;
   private final HttpClient http;
 
@@ -94,6 +107,10 @@ public final class Client {
   }
 
   public Client(String baseUrl, String token, Options options) {
+    this(baseUrl, token, options, null);
+  }
+  private Client(String baseUrl, String token, Options options, java.util.function.Supplier<String> provider) {
+    this.tokenProvider = provider;
     try {
       this.base = URI.create(baseUrl);
       this.token = token;
@@ -109,7 +126,7 @@ public final class Client {
                   && (options.allowInsecureHttp() || options.unixSocket() != null)));
       need(
           token != null
-              && token.matches("[\\x21-\\x7e]{1,4096}")
+              && token.matches("[\\x21-\\x7e]{1,16384}")
               && options.timeout() != null
               && options.timeout().toMillis() > 0);
       need(options.unixSocket() == null || options.unixSocket().startsWith("/"));
@@ -266,12 +283,13 @@ public final class Client {
       need(
           str(p, "algorithm").equals("ml-kem-1024")
               && List.of("hkdf-sha384", "hkdf-sha512").contains(str(s, "kdf"))
-              && str(s, "cipher").equals("aes-256-gcm"));
+              && List.of("aes-256-gcm", "chacha20-poly1305").contains(str(s, "cipher")));
       JsonObject expected =
           JsonParser.parseString(
                   "{\"kem\":\"ml-kem-1024\",\"cipher\":\"aes-256-gcm\",\"key_bytes\":32,\"hkdf_salt_bytes\":32,\"nonce_bytes\":12,\"tag_bytes\":16,\"execution\":\"customer-side\",\"fresh_key_per_object_required\":true,\"protocol_context_binding_required\":true}")
               .getAsJsonObject();
       expected.addProperty("kdf", str(s, "kdf"));
+      expected.addProperty("cipher", str(s, "cipher"));
       need(parametersMatch(expected, key.get("encryption_parameters")));
     } else throw new ProtocolException();
     return p;
@@ -349,6 +367,14 @@ public final class Client {
     }
   }
 
+  static String[] localFormat(String cipher) {
+    return switch (cipher) {
+      case "aes-256-gcm" -> new String[] {"keyloom-local-aes-v1", "KEYLOOM-LOCAL-AES\0\1"};
+      case "chacha20-poly1305" -> new String[] {"keyloom-local-chacha20poly1305-v1", "KEYLOOM-LOCAL-CHACHA20POLY1305\0\1"};
+      default -> throw new ProtocolException();
+    };
+  }
+
   public static byte[] encryptionHeader(JsonObject key, JsonObject packet) {
     JsonObject p = validateKey(key, "local-encryption");
     need(
@@ -367,13 +393,13 @@ public final class Client {
                     "aad",
                     "ciphertext")));
     need(
-        str(packet, "format").equals("keyloom-local-aes-v1")
+        str(packet, "format").equals(localFormat(str(obj(p, "encryption_suite"), "cipher"))[0])
             && str(packet, "key_id").equals(str(key, "key_id"))
             && str(packet, "profile_id").equals(str(p, "id"))
             && Objects.equals(packet.get("profile_revision"), p.get("revision"))
             && str(packet, "kdf").equals(str(obj(p, "encryption_suite"), "kdf")));
     return join(
-        utf("KEYLOOM-LOCAL-AES\0\1"),
+        utf(localFormat(str(obj(p, "encryption_suite"), "cipher"))[1]),
         lp("v1"),
         lp(str(key, "key_id")),
         lp(str(p, "id")),
@@ -381,7 +407,7 @@ public final class Client {
         lp(str(p, "context")),
         lp("ml-kem-1024"),
         lp(str(packet, "kdf")),
-        lp("aes-256-gcm"),
+        lp(str(obj(p, "encryption_suite"), "cipher")),
         lp(decode64(str(packet, "kem_ciphertext"), 1568)),
         lp(decode64(str(packet, "salt"), 32)),
         lp(decode64(str(packet, "nonce"), 12)),
@@ -393,24 +419,25 @@ public final class Client {
     byte[] header = encryptionHeader(key, packet);
     matchOperation(key, exchange);
     need(parametersMatch(key.get("encryption_parameters"), exchange.get("encryption_parameters")));
-    byte[] aesKey =
+    byte[] objectKey =
         deriveKey(
             str(packet, "kdf"),
             decode64(str(exchange, "shared_secret"), 32),
             decode64(str(packet, "salt"), 32),
             header);
     try {
-      Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+      boolean chacha = str(obj(key, "encryption_parameters"), "cipher").equals("chacha20-poly1305");
+      Cipher cipher = Cipher.getInstance(chacha ? "ChaCha20-Poly1305" : "AES/GCM/NoPadding");
       cipher.init(
           encrypt ? Cipher.ENCRYPT_MODE : Cipher.DECRYPT_MODE,
-          new SecretKeySpec(aesKey, "AES"),
-          new GCMParameterSpec(128, decode64(str(packet, "nonce"), 12)));
+          new SecretKeySpec(objectKey, chacha ? "ChaCha20" : "AES"),
+          chacha ? new IvParameterSpec(decode64(str(packet, "nonce"), 12)) : new GCMParameterSpec(128, decode64(str(packet, "nonce"), 12)));
       cipher.updateAAD(header);
       return cipher.doFinal(data);
     } catch (GeneralSecurityException e) {
       throw new ProtocolException();
     } finally {
-      Arrays.fill(aesKey, (byte) 0);
+      Arrays.fill(objectKey, (byte) 0);
     }
   }
 
@@ -418,7 +445,7 @@ public final class Client {
       JsonObject key, JsonObject exchange, byte[] plaintext, byte[] aad) {
     need(plaintext.length <= MAX_OBJECT_BYTES && aad.length <= 65535);
     JsonObject packet = new JsonObject();
-    packet.addProperty("format", "keyloom-local-aes-v1");
+    packet.addProperty("format", localFormat(str(obj(key, "encryption_parameters"), "cipher"))[0]);
     for (String k : List.of("key_id", "profile_id", "profile_revision")) packet.add(k, key.get(k));
     packet.addProperty("kdf", str(obj(key, "encryption_parameters"), "kdf"));
     packet.add("kem_ciphertext", exchange.get("ciphertext"));
@@ -493,13 +520,15 @@ public final class Client {
       Future<Reply> f =
           worker.submit(
               () -> {
+                String credential = credential();
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
                 channel.connect(UnixDomainSocketAddress.of(options.unixSocket()));
                 String header =
                     method
                         + " "
                         + path
                         + " HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer "
-                        + token
+                        + credential
                         + "\r\n"
                         + "Content-Type: application/json\r\n"
                         + "Accept: application/json\r\n"
@@ -593,10 +622,12 @@ public final class Client {
     else {
       CompletableFuture<HttpResponse<byte[]>> future = null;
       try {
+        String credential = credential();
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         HttpRequest r =
             HttpRequest.newBuilder(base.resolve(p))
                 .timeout(options.timeout())
-                .header("Authorization", "Bearer " + token)
+                .header("Authorization", "Bearer " + credential)
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
                 .method(method, HttpRequest.BodyPublishers.ofByteArray(payload))

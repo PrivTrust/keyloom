@@ -26,6 +26,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"golang.org/x/crypto/chacha20poly1305"
 )
 
 type Object map[string]any
@@ -78,16 +80,18 @@ func ServiceErrorCodes() []string { return append([]string(nil), serviceErrorCod
 func (c *Client) Close()          { c.http.CloseIdleConnections() }
 
 type Options struct {
+	TokenProvider       func(context.Context) (string, error)
 	UnixSocket          string
 	Timeout             time.Duration
 	AllowInsecureHTTP   bool
 	AllowMessageSigning bool
 }
 type Client struct {
-	base    string
-	token   string
-	http    *http.Client
-	message bool
+	tokenProvider func(context.Context) (string, error)
+	base          string
+	token         string
+	http          *http.Client
+	message       bool
 }
 
 func (c *Client) String() string   { return "keyloom.Client" }
@@ -96,8 +100,11 @@ func (c *Client) GoString() string { return c.String() }
 var keyPattern = regexp.MustCompile(`^[a-fA-F0-9]{32}$`)
 
 func NewClient(baseURL, token string, options Options) (*Client, error) {
+	if options.TokenProvider != nil {
+		token = "credential-provider"
+	}
 	u, err := url.Parse(baseURL)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && (options.AllowInsecureHTTP || options.UnixSocket != ""))) || len(token) == 0 || len(token) > 4096 {
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && (options.AllowInsecureHTTP || options.UnixSocket != ""))) || len(token) == 0 || len(token) > 16384 {
 		return nil, ErrProtocol
 	}
 	for _, b := range []byte(token) {
@@ -123,7 +130,7 @@ func NewClient(baseURL, token string, options Options) (*Client, error) {
 	if timeout < 0 {
 		return nil, ErrProtocol
 	}
-	return &Client{strings.TrimRight(u.String(), "/"), token, &http.Client{Transport: transport, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, options.AllowMessageSigning}, nil
+	return &Client{options.TokenProvider, strings.TrimRight(u.String(), "/"), token, &http.Client{Transport: transport, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, options.AllowMessageSigning}, nil
 }
 func (c *Client) request(ctx context.Context, method, path string, body Object) (Object, error) {
 	var data []byte
@@ -138,7 +145,25 @@ func (c *Client) request(ctx context.Context, method, path string, body Object) 
 	if err != nil {
 		return nil, ErrProtocol
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	token := c.token
+	if c.tokenProvider != nil {
+		token, err = c.tokenProvider(ctx)
+		if err != nil {
+			return nil, ErrProtocol
+		}
+	}
+	if len(token) == 0 || len(token) > 16384 {
+		return nil, ErrProtocol
+	}
+	for _, b := range []byte(token) {
+		if b < 33 || b > 126 {
+			return nil, ErrProtocol
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, transportError(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	res, err := c.http.Do(req)
@@ -421,8 +446,8 @@ func ValidateKey(key Object, policy string) (Object, error) {
 	} else if policy == "local-encryption" {
 		s := obj(p, "encryption_suite")
 		k := str(s, "kdf")
-		expected := Object{"kem": "ml-kem-1024", "kdf": k, "cipher": "aes-256-gcm", "key_bytes": float64(32), "hkdf_salt_bytes": float64(32), "nonce_bytes": float64(12), "tag_bytes": float64(16), "execution": "customer-side", "fresh_key_per_object_required": true, "protocol_context_binding_required": true}
-		if str(p, "algorithm") != "ml-kem-1024" || (k != "hkdf-sha384" && k != "hkdf-sha512") || str(s, "cipher") != "aes-256-gcm" || !parametersMatch(obj(key, "encryption_parameters"), expected) {
+		expected := Object{"kem": "ml-kem-1024", "kdf": k, "cipher": str(s, "cipher"), "key_bytes": float64(32), "hkdf_salt_bytes": float64(32), "nonce_bytes": float64(12), "tag_bytes": float64(16), "execution": "customer-side", "fresh_key_per_object_required": true, "protocol_context_binding_required": true}
+		if str(p, "algorithm") != "ml-kem-1024" || (k != "hkdf-sha384" && k != "hkdf-sha512") || (str(s, "cipher") != "aes-256-gcm" && str(s, "cipher") != "chacha20-poly1305") || !parametersMatch(obj(key, "encryption_parameters"), expected) {
 			return nil, ErrProtocol
 		}
 	} else {
@@ -501,6 +526,25 @@ func DeriveKey(kdf string, secret, salt, info []byte) ([]byte, error) {
 	expand.Write([]byte{1})
 	return expand.Sum(nil)[:32], nil
 }
+func localFormat(name string) string {
+	switch name {
+	case "aes-256-gcm":
+		return "keyloom-local-aes-v1"
+	case "chacha20-poly1305":
+		return "keyloom-local-chacha20poly1305-v1"
+	default:
+		return ""
+	}
+}
+func localDomain(name string) []byte {
+	if name == "aes-256-gcm" {
+		return []byte("KEYLOOM-LOCAL-AES\x00\x01")
+	}
+	if name == "chacha20-poly1305" {
+		return []byte("KEYLOOM-LOCAL-CHACHA20POLY1305\x00\x01")
+	}
+	return nil
+}
 func EncryptionHeader(key, packet Object) ([]byte, error) {
 	p, e := ValidateKey(key, "local-encryption")
 	if e != nil {
@@ -515,15 +559,15 @@ func EncryptionHeader(key, packet Object) ([]byte, error) {
 			return nil, ErrProtocol
 		}
 	}
-	if str(packet, "format") != "keyloom-local-aes-v1" || str(packet, "key_id") != str(key, "key_id") || str(packet, "profile_id") != str(p, "id") || number(packet, "profile_revision") != number(p, "revision") || str(packet, "kdf") != str(obj(p, "encryption_suite"), "kdf") {
+	if str(packet, "format") != localFormat(str(obj(p, "encryption_suite"), "cipher")) || str(packet, "key_id") != str(key, "key_id") || str(packet, "profile_id") != str(p, "id") || number(packet, "profile_revision") != number(p, "revision") || str(packet, "kdf") != str(obj(p, "encryption_suite"), "kdf") {
 		return nil, ErrProtocol
 	}
-	out, e := appendFields([]byte("KEYLOOM-LOCAL-AES\x00\x01"), []byte("v1"), []byte(str(key, "key_id")), []byte(str(p, "id")))
+	out, e := appendFields(localDomain(str(obj(p, "encryption_suite"), "cipher")), []byte("v1"), []byte(str(key, "key_id")), []byte(str(p, "id")))
 	if e != nil {
 		return nil, e
 	}
 	r, _ := revision(number(p, "revision"))
-	out, e = appendFields(append(out, r...), []byte(str(p, "context")), []byte("ml-kem-1024"), []byte(str(packet, "kdf")), []byte("aes-256-gcm"))
+	out, e = appendFields(append(out, r...), []byte(str(p, "context")), []byte("ml-kem-1024"), []byte(str(packet, "kdf")), []byte(str(obj(p, "encryption_suite"), "cipher")))
 	if e != nil {
 		return nil, e
 	}
@@ -561,6 +605,10 @@ func localAEAD(key, exchange, packet Object) (cipher.AEAD, []byte, []byte, error
 		return nil, nil, nil, e
 	}
 	defer clear(k)
+	if str(obj(key, "encryption_parameters"), "cipher") == "chacha20-poly1305" {
+		a, e := chacha20poly1305.New(k)
+		return a, nonce, header, e
+	}
 	block, e := aes.NewCipher(k)
 	if e != nil {
 		return nil, nil, nil, ErrProtocol
@@ -583,7 +631,7 @@ func EncryptLocal(key, exchange Object, plaintext, aad []byte) (Object, error) {
 	if _, e := rand.Read(nonce); e != nil {
 		return nil, ErrRandomness
 	}
-	packet := Object{"format": "keyloom-local-aes-v1", "key_id": key["key_id"], "profile_id": key["profile_id"], "profile_revision": key["profile_revision"], "kdf": str(obj(key, "encryption_parameters"), "kdf"), "kem_ciphertext": exchange["ciphertext"], "salt": b64(salt), "nonce": b64(nonce), "aad": b64(aad), "ciphertext": ""}
+	packet := Object{"format": localFormat(str(obj(key, "encryption_parameters"), "cipher")), "key_id": key["key_id"], "profile_id": key["profile_id"], "profile_revision": key["profile_revision"], "kdf": str(obj(key, "encryption_parameters"), "kdf"), "kem_ciphertext": exchange["ciphertext"], "salt": b64(salt), "nonce": b64(nonce), "aad": b64(aad), "ciphertext": ""}
 	a, n, h, e := localAEAD(key, exchange, packet)
 	if e != nil {
 		return nil, e

@@ -50,7 +50,7 @@ func TestVectors(t *testing.T) {
 			t.Fatal("KDF vector mismatch", e)
 		}
 	}
-	for _, v := range cases(t, "local-aes-v1.json") {
+	for _, v := range append(cases(t, "local-aes-v1.json"), cases(t, "local-chacha20poly1305-v1.json")...) {
 		c := Object(v.(map[string]any))
 		key, exchange, packet := obj(c, "key"), obj(c, "exchange"), obj(c, "packet")
 		header, e := EncryptionHeader(key, packet)
@@ -59,7 +59,7 @@ func TestVectors(t *testing.T) {
 		}
 		b, e := DecryptLocal(key, exchange, packet, must64(t, str(packet, "aad")))
 		if e != nil || hex.EncodeToString(b) != str(c, "plaintext_hex") {
-			t.Fatal("AES vector mismatch", e)
+			t.Fatal("AEAD vector mismatch", e)
 		}
 		generated, e := EncryptLocal(key, exchange, []byte("private"), []byte("context"))
 		if e != nil {
@@ -68,6 +68,25 @@ func TestVectors(t *testing.T) {
 		b, e = DecryptLocal(key, exchange, generated, []byte("context"))
 		if e != nil || string(b) != "private" {
 			t.Fatal("local roundtrip", e)
+		}
+		empty, e := EncryptLocal(key, exchange, nil, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		plain, e := DecryptLocal(key, exchange, empty, nil)
+		if e != nil || len(plain) != 0 || len(must64(t, str(empty, "ciphertext"))) != 16 {
+			t.Fatal("empty packet failed", e)
+		}
+		swapped := Object{}
+		for k, v := range packet {
+			swapped[k] = v
+		}
+		swapped["format"] = "keyloom-local-aes-v1"
+		if str(packet, "format") == "keyloom-local-aes-v1" {
+			swapped["format"] = "keyloom-local-chacha20poly1305-v1"
+		}
+		if _, e := DecryptLocal(key, exchange, swapped, must64(t, str(packet, "aad"))); e == nil {
+			t.Fatal("cross-cipher format accepted")
 		}
 		for _, field := range []string{"salt", "nonce", "aad", "kem_ciphertext", "ciphertext"} {
 			bad := Object{}
@@ -139,7 +158,10 @@ func TestLive(t *testing.T) {
 		t.Skip("live service fixture not requested")
 	}
 	cfg := load(t, path)
-	c, e := NewClient("http://localhost", str(cfg, "token"), Options{UnixSocket: str(cfg, "socket")})
+	c, e := NewClient("http://localhost", str(cfg, "token"), Options{TokenProvider: func(ctx context.Context) (string, error) {
+		b, e := os.ReadFile(cfg["token_file"].(string))
+		return strings.TrimSpace(string(b)), e
+	}, UnixSocket: str(cfg, "socket")})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -167,6 +189,16 @@ func TestLive(t *testing.T) {
 			result["signature"+n] = s
 			result["packet"+n] = p
 		}
+		chacha, e := c.EncryptDocument(ctx, obj(cfg, "encchacha"), doc, []byte("customer=private"))
+		if e != nil {
+			t.Fatal(e)
+		}
+		result["packetchacha"] = chacha
+		chacha512, e := c.EncryptDocument(ctx, obj(cfg, "encchacha512"), doc, []byte("customer=private"))
+		if e != nil {
+			t.Fatal(e)
+		}
+		result["packetchacha512"] = chacha512
 		b, _ := json.Marshal(result)
 		if e = os.WriteFile(filepath.Join(str(cfg, "output"), "go.json"), b, 0600); e != nil {
 			t.Fatal(e)
@@ -175,7 +207,7 @@ func TestLive(t *testing.T) {
 			t.Fatal(e)
 		}
 		pk, _ := Decode64(cfg["public_keys"].([]any)[2].(string), 1568)
-		registered, e := c.RegisterPublic(ctx, "customer-encryption-sha512", 1, pk, "")
+		registered, e := c.RegisterPublic(ctx, "customer-encryption-chacha20-poly1305-sha512", 1, pk, "")
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -204,11 +236,11 @@ func TestLive(t *testing.T) {
 		if e != nil || valid["valid"] != true {
 			t.Fatal("raw verify failed", e)
 		}
-		temp, e := c.CreateKey(ctx, "encryption-standard", 1)
+		temp, e := c.CreateKey(ctx, "encryption-aes-sha384", 1)
 		if e != nil {
 			t.Fatal(e)
 		}
-		rot, e := c.RotateKey(ctx, str(temp, "key_id"), "encryption-sha512", 1)
+		rot, e := c.RotateKey(ctx, str(temp, "key_id"), "encryption-aes-sha512", 1)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -225,6 +257,14 @@ func TestLive(t *testing.T) {
 		paths, _ := filepath.Glob(filepath.Join(str(cfg, "output"), "*.json"))
 		for _, p := range paths {
 			r := load(t, p)
+			plain512, e := c.DecryptDocument(ctx, obj(cfg, "encchacha512"), obj(r, "packetchacha512"), []byte("customer=private"))
+			if e != nil || !bytes.Equal(plain512, doc) {
+				t.Fatal("cross-language ChaCha SHA512 decryption failed", e)
+			}
+			plain, e := c.DecryptDocument(ctx, obj(cfg, "encchacha"), obj(r, "packetchacha"), []byte("customer=private"))
+			if e != nil || !bytes.Equal(plain, doc) {
+				t.Fatal("cross-language ChaCha decryption failed", e)
+			}
 			for _, n := range []string{"384", "512"} {
 				valid, e := c.VerifyDocument(ctx, obj(cfg, "sign"+n), doc, obj(r, "signature"+n))
 				if e != nil || !valid {
@@ -246,4 +286,31 @@ func must64(t *testing.T, s string) []byte {
 		t.Fatal(e)
 	}
 	return b
+}
+
+func TestRotatingCredentialProvider(t *testing.T) {
+	token := "first-credential"
+	seen := []string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Header.Get("Authorization"))
+		w.Write([]byte(`{"api_version":"v1","profiles":[]}`))
+	}))
+	defer server.Close()
+	client, err := NewClient(server.URL, "", Options{AllowInsecureHTTP: true, TokenProvider: func(ctx context.Context) (string, error) { return token, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"first-credential", "second-credential"} {
+		token = value
+		if _, err = client.Profiles(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	token = "invalid\ncredential"
+	if _, err = client.Profiles(context.Background()); !errors.Is(err, ErrProtocol) {
+		t.Fatal("invalid credential accepted")
+	}
+	if len(seen) != 2 || seen[0] != "Bearer first-credential" || seen[1] != "Bearer second-credential" {
+		t.Fatal("credential not refreshed")
+	}
 }

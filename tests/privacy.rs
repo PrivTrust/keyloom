@@ -1,3 +1,4 @@
+mod common;
 use axum::{
     body::{Body, Bytes},
     http::{Request, StatusCode},
@@ -57,7 +58,13 @@ fn app(path: &std::path::Path, registry: Registry) -> axum::Router {
             window: Mutex::new((Instant::now(), 0)),
         })
         .collect();
-    let store = Store::open(path, Zeroizing::new([7; 32]), &registry).unwrap();
+    let store = Store::open(
+        path,
+        Zeroizing::new([7; 32]),
+        &registry,
+        common::identity(path),
+    )
+    .unwrap();
     router(Arc::new(App {
         registry,
         store,
@@ -65,6 +72,7 @@ fn app(path: &std::path::Path, registry: Registry) -> axum::Router {
         capacity: Arc::new(tokio::sync::Semaphore::new(32)),
         http_capacity: Arc::new(tokio::sync::Semaphore::new(32)),
         operation_lock: Default::default(),
+        identities: Default::default(),
     }))
 }
 fn fixture() -> (tempfile::TempDir, axum::Router) {
@@ -104,10 +112,8 @@ async fn create(app: &axum::Router, profile: &str) -> Value {
     v
 }
 fn assert_not_audited(dir: &tempfile::TempDir, marker: &str) {
-    let db = rusqlite::Connection::open(dir.path().join("keys.sqlite")).unwrap();
-    let mut statement = db.prepare("SELECT event FROM audit").unwrap();
-    for event in statement.query_map([], |r| r.get::<_, String>(0)).unwrap() {
-        assert!(!event.unwrap().contains(marker));
+    for event in common::audit_events(&dir.path().join("keys.sqlite")) {
+        assert!(!serde_json::to_string(&event).unwrap().contains(marker));
     }
 }
 #[tokio::test]
@@ -384,18 +390,14 @@ async fn customer_held_key_registration_never_imports_private_material() {
     );
     let db = rusqlite::Connection::open(dir.path().join("keys.sqlite")).unwrap();
     let (aad, nonce, encrypted): (String, Vec<u8>, Vec<u8>) = db
-        .query_row(
-            "SELECT metadata,nonce,encrypted FROM keys WHERE id=?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
+        .query_row("SELECT metadata,nonce,encrypted FROM keys", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
         .unwrap();
-    assert!(
-        pqc_service::envelope::open(&[7; 32], &nonce, &encrypted, aad.as_bytes())
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(encrypted.len(), 16);
+    // An unseal key cannot directly open even an empty private-material row.
+    assert!(pqc_service::envelope::open(&[7; 32], &nonce, &encrypted, aad.as_bytes()).is_err());
+    // The ciphertext now contains metadata even for a public-only record.
+    assert!(encrypted.len() > 16);
     let (s, _) = call(&app, OTHER, "GET", &format!("/v1/keys/{id}"), json!({})).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
     assert_eq!(call(&app,TOKEN,"POST","/v1/keys/register-public",json!({"profile_id":"customer-held-kem","public_key":B64.encode(&public),"private_key":B64.encode(&*private)})).await.0,StatusCode::UNPROCESSABLE_ENTITY);
@@ -411,6 +413,15 @@ async fn customer_held_key_registration_never_imports_private_material() {
         .0,
         StatusCode::BAD_REQUEST
     );
+    drop(app);
+    let stored = Store::open(
+        &dir.path().join("keys.sqlite"),
+        Zeroizing::new([7; 32]),
+        &registry(),
+        common::identity(&dir.path().join("keys.sqlite")),
+    )
+    .unwrap();
+    assert!(stored.load("private", id).unwrap().secret.is_empty());
 }
 #[tokio::test]
 async fn digest_policy_is_pinned_across_restart_and_updates_require_new_revision() {
@@ -498,7 +509,8 @@ async fn digest_policy_is_pinned_across_restart_and_updates_require_new_revision
     assert!(Store::open(
         &dir.path().join("keys.sqlite"),
         Zeroizing::new([7; 32]),
-        &registry
+        &registry,
+        common::identity(&dir.path().join("keys.sqlite"))
     )
     .is_err());
 }
@@ -590,6 +602,7 @@ async fn privacy_tenant_policy_cannot_select_general_profiles_or_request_policy_
         &dir.path().join("keys.sqlite"),
         Zeroizing::new([7; 32]),
         &registry,
+        common::identity(&dir.path().join("keys.sqlite")),
     )
     .unwrap();
     let app = router(Arc::new(App {
@@ -599,6 +612,7 @@ async fn privacy_tenant_policy_cannot_select_general_profiles_or_request_policy_
         capacity: Arc::new(tokio::sync::Semaphore::new(32)),
         http_capacity: Arc::new(tokio::sync::Semaphore::new(32)),
         operation_lock: Default::default(),
+        identities: Default::default(),
     }));
     assert_eq!(
         call(
@@ -710,12 +724,14 @@ async fn public_only_rotation_and_digest_disabled_state_preserve_boundaries() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(new["replaces"], old["key_id"]);
     assert_ne!(new["key_id"], old["key_id"]);
-    let db = rusqlite::Connection::open(dir.path().join("keys.sqlite")).unwrap();
-    let audited: i64 = db.query_row(
-        "SELECT count(*) FROM audit WHERE json_extract(event,'$.operation')='register-public' AND json_extract(event,'$.state')='completed' AND json_extract(event,'$.key_id')=?1",
-        [new["key_id"].as_str().unwrap()],
-        |row| row.get(0),
-    ).unwrap();
+    let audited = common::audit_events(&dir.path().join("keys.sqlite"))
+        .iter()
+        .filter(|event| {
+            event["operation"] == "register-public"
+                && event["state"] == "completed"
+                && event["key_id"] == new["key_id"]
+        })
+        .count();
     assert_eq!(
         audited, 1,
         "replacement audit must identify the newly registered key"
@@ -837,4 +853,18 @@ async fn profile_name_is_opaque_and_does_not_select_algorithms_by_string_matchin
             .clone(),
     );
     assert!(duplicate.validate().is_err());
+}
+
+#[tokio::test]
+async fn profile_discovery_distinguishes_plaintext_from_digest_and_kem_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(&dir.path().join("keys.sqlite"), registry());
+    let (status, response) = call(&app, TOKEN, "GET", "/v1/profiles", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    for entry in response["catalog"].as_array().unwrap() {
+        let profile = &entry["profile"];
+        let expected = profile["id"] == "document-signing";
+        assert_eq!(entry["document_plaintext_received"], expected);
+        assert!(profile.get("document_plaintext_received").is_none());
+    }
 }

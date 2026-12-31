@@ -1,0 +1,4 @@
+{
+  "scope": "REPLACE-WITH-UNIQUE-DEPLOYMENT-SCOPE",
+  "trusted_keys_file": "/config/integrity/machine-trust.json"
+}

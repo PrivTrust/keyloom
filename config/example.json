@@ -1,6 +1,10 @@
 {
   "socket": "/run/pqc/api.sock",
   "database": "/data/keys.sqlite",
+  "storage_cipher": "chacha20-poly1305",
+  "audit_delivery_file": null,
+  "local_audit_file": null,
+  "authorization_recovery": false,
   "max_inflight": 32,
   "registry": {
     "profiles": [
@@ -110,7 +114,7 @@
         "digest_algorithm": "sha-512"
       },
       {
-        "id": "encryption-standard",
+        "id": "encryption-aes-sha384",
         "revision": 1,
         "algorithm": "ml-kem-1024",
         "operations": [
@@ -125,10 +129,11 @@
         "encryption_suite": {
           "kdf": "hkdf-sha384",
           "cipher": "aes-256-gcm"
-        }
+        },
+        "description": "Customer-side AES-256-GCM authenticated encryption with HKDF-SHA384 and service-held ML-KEM-1024 private keys."
       },
       {
-        "id": "encryption-sha512",
+        "id": "encryption-aes-sha512",
         "revision": 1,
         "algorithm": "ml-kem-1024",
         "operations": [
@@ -143,10 +148,11 @@
         "encryption_suite": {
           "kdf": "hkdf-sha512",
           "cipher": "aes-256-gcm"
-        }
+        },
+        "description": "Customer-side AES-256-GCM authenticated encryption with HKDF-SHA512 and service-held ML-KEM-1024 private keys."
       },
       {
-        "id": "customer-encryption-sha512",
+        "id": "customer-encryption-aes-sha512",
         "revision": 1,
         "algorithm": "ml-kem-1024",
         "operations": [
@@ -160,7 +166,64 @@
         "encryption_suite": {
           "kdf": "hkdf-sha512",
           "cipher": "aes-256-gcm"
-        }
+        },
+        "description": "Customer-side AES-256-GCM authenticated encryption with HKDF-SHA512 and customer-held ML-KEM-1024 private keys."
+      },
+      {
+        "id": "encryption-chacha20-poly1305-sha384",
+        "revision": 1,
+        "algorithm": "ml-kem-1024",
+        "operations": [
+          "encapsulate",
+          "decapsulate"
+        ],
+        "context": "example.local-encryption.chacha20poly1305.v1",
+        "max_message_bytes": 16384,
+        "shared_secret_policy": "return-to-authorized-caller",
+        "data_policy": "local-encryption",
+        "key_custody": "service",
+        "encryption_suite": {
+          "kdf": "hkdf-sha384",
+          "cipher": "chacha20-poly1305"
+        },
+        "description": "Customer-side ChaCha20-Poly1305 authenticated encryption with HKDF-SHA384 and service-held ML-KEM-1024 private keys."
+      },
+      {
+        "id": "encryption-chacha20-poly1305-sha512",
+        "revision": 1,
+        "algorithm": "ml-kem-1024",
+        "operations": [
+          "encapsulate",
+          "decapsulate"
+        ],
+        "context": "example.local-encryption.chacha20poly1305.v1",
+        "max_message_bytes": 16384,
+        "shared_secret_policy": "return-to-authorized-caller",
+        "data_policy": "local-encryption",
+        "key_custody": "service",
+        "encryption_suite": {
+          "kdf": "hkdf-sha512",
+          "cipher": "chacha20-poly1305"
+        },
+        "description": "Customer-side ChaCha20-Poly1305 authenticated encryption with HKDF-SHA512 and service-held ML-KEM-1024 private keys."
+      },
+      {
+        "id": "customer-encryption-chacha20-poly1305-sha512",
+        "revision": 1,
+        "algorithm": "ml-kem-1024",
+        "operations": [
+          "encapsulate"
+        ],
+        "context": "example.local-encryption.chacha20poly1305.v1",
+        "max_message_bytes": 16384,
+        "shared_secret_policy": "return-to-authorized-caller",
+        "data_policy": "local-encryption",
+        "key_custody": "customer",
+        "encryption_suite": {
+          "kdf": "hkdf-sha512",
+          "cipher": "chacha20-poly1305"
+        },
+        "description": "Customer-side ChaCha20-Poly1305 authenticated encryption with HKDF-SHA512 and customer-held ML-KEM-1024 private keys."
       }
     ],
     "active": {
@@ -170,16 +233,133 @@
       "local-encryption": 1,
       "customer-held-kem": 1,
       "document-signing-private-sha512": 1,
-      "encryption-standard": 1,
-      "encryption-sha512": 1,
-      "customer-encryption-sha512": 1
-    }
+      "encryption-aes-sha384": 1,
+      "encryption-aes-sha512": 1,
+      "customer-encryption-aes-sha512": 1,
+      "encryption-chacha20-poly1305-sha384": 1,
+      "encryption-chacha20-poly1305-sha512": 1,
+      "customer-encryption-chacha20-poly1305-sha512": 1
+    },
+    "profile_guidance": [
+      {
+        "profile_id": "encryption-aes-sha384",
+        "profile_revision": 1,
+        "summary": "A starting choice for everyday application encryption when service-held keys and an AES-based policy are appropriate.",
+        "recommended_uses": [
+          "General application records and documents",
+          "Financial records where policy selects AES and service-held custody"
+        ],
+        "considerations": [
+          "Use this as the general AES option when no integration requires HKDF-SHA-512.",
+          "For financial or regulated data, review deployment policy, module validation, access controls, approvals and audit requirements; a profile name is not compliance approval."
+        ],
+        "operational_requirements": [
+          "Protect and back up the service key store and wrapping key, and test disaster recovery before relying on retained ciphertext.",
+          "Retain the complete packet, pinned profile metadata and required private-key history; test restoration for the intended retention period.",
+          "Plan explicit migration or re-encryption of retained objects; rotating a key does not rewrite existing ciphertext."
+        ]
+      },
+      {
+        "profile_id": "encryption-aes-sha512",
+        "profile_revision": 1,
+        "summary": "AES application encryption for deployments that explicitly select HKDF-SHA-512 with service-held keys.",
+        "recommended_uses": [
+          "AES-based integrations requiring HKDF-SHA-512",
+          "Financial or enterprise workflows whose reviewed policy specifies this composition"
+        ],
+        "considerations": [
+          "Choose HKDF-SHA-512 when required by integration or organizational policy; the hash label alone does not establish a longer retention lifetime.",
+          "For financial or regulated data, review deployment policy, module validation, access controls, approvals and audit requirements; a profile name is not compliance approval."
+        ],
+        "operational_requirements": [
+          "Protect and back up the service key store and wrapping key, and test disaster recovery before relying on retained ciphertext.",
+          "Retain the complete packet, pinned profile metadata and required private-key history; test restoration for the intended retention period.",
+          "Plan explicit migration or re-encryption of retained objects; rotating a key does not rewrite existing ciphertext."
+        ]
+      },
+      {
+        "profile_id": "customer-encryption-aes-sha512",
+        "profile_revision": 1,
+        "summary": "AES encryption for applications that must retain control of their own KEM private keys.",
+        "recommended_uses": [
+          "Customer-controlled document and record custody",
+          "Archives whose approved key-ownership model requires customer-held private keys"
+        ],
+        "considerations": [
+          "Customer custody does not hide the shared secret from server encapsulation; use a separately selected local KEM provider if that separation is required.",
+          "Choose HKDF-SHA-512 when required by integration or organizational policy; the hash label alone does not establish a longer retention lifetime.",
+          "For financial or regulated data, review deployment policy, module validation, access controls, approvals and audit requirements; a profile name is not compliance approval."
+        ],
+        "operational_requirements": [
+          "Provide a customer-side ML-KEM provider for private-key generation and local decapsulation; the SDK does not bundle these operations and server decapsulation is forbidden.",
+          "Back up customer private keys and test recovery independently of the service; loss of required private-key history can prevent recovery.",
+          "Retain the complete packet, pinned profile metadata and required private-key history; test restoration for the intended retention period.",
+          "Plan explicit migration or re-encryption of retained objects; rotating a key does not rewrite existing ciphertext."
+        ]
+      },
+      {
+        "profile_id": "encryption-chacha20-poly1305-sha384",
+        "profile_revision": 1,
+        "summary": "A ChaCha20-Poly1305 alternative for applications that select this cipher and accept service-held KEM keys.",
+        "recommended_uses": [
+          "General application encryption with an explicit ChaCha20-Poly1305 requirement",
+          "Native or browser clients whose tested integration selects ChaCha20-Poly1305"
+        ],
+        "considerations": [
+          "Use only when policy and all target clients support ChaCha20-Poly1305; test the target devices. This is not a CNSA 2.0-approved data cipher.",
+          "Benchmark the actual devices if performance is a selection criterion; no device-performance claim is established by this profile."
+        ],
+        "operational_requirements": [
+          "Protect and back up the service key store and wrapping key, and test disaster recovery before relying on retained ciphertext.",
+          "Retain the complete packet, pinned profile metadata and required private-key history; test restoration for the intended retention period.",
+          "Plan explicit migration or re-encryption of retained objects; rotating a key does not rewrite existing ciphertext."
+        ]
+      },
+      {
+        "profile_id": "encryption-chacha20-poly1305-sha512",
+        "profile_revision": 1,
+        "summary": "ChaCha20-Poly1305 application encryption for integrations that explicitly require HKDF-SHA-512.",
+        "recommended_uses": [
+          "ChaCha20-Poly1305 integrations requiring HKDF-SHA-512",
+          "Service-managed applications whose policy permits this composition"
+        ],
+        "considerations": [
+          "Choose HKDF-SHA-512 when required by integration or organizational policy; the hash label alone does not establish a longer retention lifetime.",
+          "Use only when policy and all target clients support ChaCha20-Poly1305; test the target devices. This is not a CNSA 2.0-approved data cipher."
+        ],
+        "operational_requirements": [
+          "Protect and back up the service key store and wrapping key, and test disaster recovery before relying on retained ciphertext.",
+          "Retain the complete packet, pinned profile metadata and required private-key history; test restoration for the intended retention period.",
+          "Plan explicit migration or re-encryption of retained objects; rotating a key does not rewrite existing ciphertext."
+        ]
+      },
+      {
+        "profile_id": "customer-encryption-chacha20-poly1305-sha512",
+        "profile_revision": 1,
+        "summary": "ChaCha20-Poly1305 encryption for applications that require customer-held KEM private keys.",
+        "recommended_uses": [
+          "Customer-controlled records where ChaCha20-Poly1305 is explicitly permitted",
+          "Archives requiring customer-held key custody and a supported local KEM integration"
+        ],
+        "considerations": [
+          "Customer custody does not hide the shared secret from server encapsulation; use a separately selected local KEM provider if that separation is required.",
+          "Choose HKDF-SHA-512 when required by integration or organizational policy; the hash label alone does not establish a longer retention lifetime.",
+          "Use only when policy and all target clients support ChaCha20-Poly1305; test the target devices. This is not a CNSA 2.0-approved data cipher.",
+          "For financial or regulated data, review deployment policy, module validation, access controls, approvals and audit requirements; a profile name is not compliance approval."
+        ],
+        "operational_requirements": [
+          "Provide a customer-side ML-KEM provider for private-key generation and local decapsulation; the SDK does not bundle these operations and server decapsulation is forbidden.",
+          "Back up customer private keys and test recovery independently of the service; loss of required private-key history can prevent recovery.",
+          "Retain the complete packet, pinned profile metadata and required private-key history; test restoration for the intended retention period.",
+          "Plan explicit migration or re-encryption of retained objects; rotating a key does not rewrite existing ciphertext."
+        ]
+      }
+    ]
   },
   "clients": [
     {
       "id": "example-app",
       "tenant": "example-tenant",
-      "token_file": "/secrets/client-token",
       "operations": [
         "profiles",
         "create",
@@ -202,13 +382,29 @@
         "local-encryption",
         "customer-held-kem",
         "document-signing-private-sha512",
-        "encryption-standard",
-        "encryption-sha512",
-        "customer-encryption-sha512"
+        "encryption-aes-sha384",
+        "encryption-aes-sha512",
+        "customer-encryption-aes-sha512",
+        "encryption-chacha20-poly1305-sha384",
+        "encryption-chacha20-poly1305-sha512",
+        "customer-encryption-chacha20-poly1305-sha512"
       ],
       "requests_per_minute": 120
     }
   ],
   "operator_socket": "/run/pqc-admin/operator.sock",
-  "operator_token_file": "/secrets/operator-token"
+  "manual_unseal": {
+    "mode": "shamir",
+    "threshold": 3,
+    "shares": 5,
+    "session_timeout_seconds": 600
+  },
+  "identity_file": "/config/identity/policy.json",
+  "integrity": {
+    "scope": "REPLACE-WITH-UNIQUE-DEPLOYMENT-SCOPE",
+    "node_id": 1,
+    "secret_key_file": "/config/integrity/machine-private.json",
+    "trusted_keys_file": "/config/integrity/machine-trust.json",
+    "audit_recipient_file": "/config/integrity/audit-recipient-public.json"
+  }
 }

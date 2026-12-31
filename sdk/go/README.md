@@ -1,6 +1,6 @@
 # Go SDK
 
-Go 1.22+, standard library only. During local development add a replace directive to your application module:
+Go 1.26+. ChaCha20-Poly1305 uses `golang.org/x/crypto`; other primitives and transport use the standard library. During local development add a replace directive to your application module:
 
 ```sh
 go mod edit -require=github.com/PrivTrust/keyloom/sdk/go@v0.0.0

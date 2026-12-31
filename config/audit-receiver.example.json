@@ -1,0 +1,35 @@
+{
+  "database": "/audit-data/archive.sqlite",
+  "identity": {
+    "scope": "REPLACE_WITH_RECEIVER_SCOPE",
+    "node_id": 1,
+    "secret_key_file": "/credentials/receiver-machine-private.json",
+    "trusted_keys_file": "/credentials/receiver-machine-trust.json",
+    "audit_recipient_file": "/credentials/audit-recipient-public.json"
+  },
+  "producers": {
+    "scope": "REPLACE_WITH_SOURCE_SCOPE",
+    "trusted_keys_file": "/credentials/source-machine-trust.json"
+  },
+  "limits": {
+    "records": 1000,
+    "envelope_bytes": 16777216
+  },
+  "transport": {
+    "listen": "127.0.0.1:9444",
+    "certificate_file": "/credentials/receiver-tls-chain.pem",
+    "private_key_file": "/credentials/receiver-tls-key.pem",
+    "client_ca_file": "/credentials/source-client-ca.pem",
+    "clients": [
+      {
+        "node_id": 1,
+        "sha384": [
+          "REPLACE_WITH_SOURCE_NODE_CERTIFICATE_SHA384"
+        ]
+      }
+    ],
+    "max_connections": 8,
+    "timeout_ms": 10000
+  },
+  "retention": null
+}
